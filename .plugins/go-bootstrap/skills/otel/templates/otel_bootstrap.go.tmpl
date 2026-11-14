@@ -1,0 +1,97 @@
+// Package observability owns OpenTelemetry initialization for this service.
+//
+// Generated from the go-bootstrap skill. Adapt the marked sections; keep the
+// structure (DefaultConfig -> override -> NewOtelProviders -> shutdown).
+package observability
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	bsotel "github.com/LinPr/go-bootstrap/otel"
+)
+
+// Config holds the values this service supplies. Fill these from your own
+// configuration loader; do not hard-code them here.
+type Config struct {
+	ServiceName    string
+	ServiceVersion string
+
+	// Environment is exported as deployment.environment.
+	Environment string
+
+	// Collector addresses. Leave empty to keep the stdout exporters.
+	// For ExporterTypeHTTP use a full URL, e.g. http://collector:4318/v1/logs.
+	// For ExporterTypeGRPC use host:port, e.g. collector:4317.
+	LogEndpoint    string
+	TraceEndpoint  string
+	MetricEndpoint string
+
+	// Headers are sent with every OTLP request, for example an auth token.
+	Headers map[string]string
+
+	// Level is one of debug, info, warn, error.
+	Level string
+
+	// SamplingRatio is 0.0-1.0.
+	SamplingRatio float64
+
+	// EnableRuntimeMetrics exports Go runtime metrics.
+	EnableRuntimeMetrics bool
+}
+
+// Init installs the OpenTelemetry providers and the global logger bridge.
+// Call it once from main, before serving traffic.
+func Init(ctx context.Context, cfg Config) (func(context.Context) error, error) {
+	otelCfg := bsotel.DefaultConfig()
+
+	otelCfg.ServiceName = cfg.ServiceName
+	otelCfg.ServiceVersion = cfg.ServiceVersion
+	if cfg.Environment != "" {
+		otelCfg.ResourceAttributes = append(otelCfg.ResourceAttributes,
+			bsotel.AttributekeyValue{Key: "deployment.environment", Value: cfg.Environment},
+		)
+	}
+
+	otelCfg.Log.Exporter = bsotel.ExporterTypeStdout
+	otelCfg.Log.Logger = bsotel.LoggerTypeSlog // change to LoggerTypeZap if the service uses zap
+	otelCfg.Log.Level = cfg.Level
+	otelCfg.Log.Headers = cfg.Headers
+
+	otelCfg.Trace.Exporter = bsotel.ExporterTypeStdout
+	otelCfg.Trace.SamplingRatio = cfg.SamplingRatio
+	otelCfg.Trace.Headers = cfg.Headers
+
+	otelCfg.Metric.Exporter = bsotel.ExporterTypeStdout
+	otelCfg.Metric.EnableRuntimeMetrics = cfg.EnableRuntimeMetrics
+	otelCfg.Metric.Headers = cfg.Headers
+
+	// Switch each signal to OTLP only when an endpoint is configured.
+	if cfg.LogEndpoint != "" {
+		otelCfg.Log.Exporter = bsotel.ExporterTypeHTTP
+		otelCfg.Log.RemoteAddr = cfg.LogEndpoint
+	}
+	if cfg.TraceEndpoint != "" {
+		otelCfg.Trace.Exporter = bsotel.ExporterTypeHTTP
+		otelCfg.Trace.RemoteAddr = cfg.TraceEndpoint
+	}
+	if cfg.MetricEndpoint != "" {
+		otelCfg.Metric.Exporter = bsotel.ExporterTypeHTTP
+		otelCfg.Metric.RemoteAddr = cfg.MetricEndpoint
+	}
+
+	if _, err := bsotel.NewOtelProviders(otelCfg); err != nil {
+		return nil, fmt.Errorf("initialize otel providers: %w", err)
+	}
+
+	return Shutdown, nil
+}
+
+// Shutdown flushes and stops the providers. Pass a context with a deadline:
+// batched exports need time to reach the collector.
+func Shutdown(ctx context.Context) error {
+	flushCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return bsotel.ShutdownOtelProvider(flushCtx)
+}

@@ -1,0 +1,20 @@
+{
+  "name": "go-bootstrap",
+  "description": "Adopt the go-bootstrap modules in an existing Go service: OpenTelemetry logging/tracing/metrics, HTTP/gRPC/gin/resty instrumentation, and the generic concurrent task pool.",
+  "author": {
+    "name": "LinPr"
+  },
+  "homepage": "https://github.com/LinPr/go-bootstrap",
+  "repository": "https://github.com/LinPr/go-bootstrap",
+  "license": "MIT",
+  "keywords": [
+    "go",
+    "golang",
+    "opentelemetry",
+    "otel",
+    "observability",
+    "tracing",
+    "logging",
+    "metrics"
+  ]
+}

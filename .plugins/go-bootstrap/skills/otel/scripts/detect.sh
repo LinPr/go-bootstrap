@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Read-only reconnaissance for the go-bootstrap otel skill.
+# Prints key=value lines. Changes nothing.
+#
+# Usage: bash scripts/detect.sh [service-root]
+
+set -u
+
+ROOT="${1:-.}"
+cd "$ROOT" 2>/dev/null || { echo "error=cannot cd to $ROOT"; exit 1; }
+
+# --- Go module and version ---------------------------------------------------
+gomod=""
+for cand in go.mod ../go.mod ../../go.mod; do
+  if [ -f "$cand" ]; then gomod="$cand"; break; fi
+done
+
+# A Go workspace has no go.mod at its root. Fall back to go.work for the
+# version, but keep go_source distinct so the caller knows to look at the
+# individual module.
+gowork=""
+if [ -z "$gomod" ] && [ -f go.work ]; then
+  gowork="go.work"
+fi
+
+if [ -z "$gomod" ] && [ -z "$gowork" ]; then
+  echo "go_version=unknown"
+  echo "module=unknown"
+  echo "go_source=none"
+elif [ -z "$gomod" ]; then
+  echo "go_source=$gowork (workspace root; no go.mod here)"
+  gover=$(sed -n 's/^go[[:space:]]\{1,\}\([0-9][0-9.]*\).*/\1/p' "$gowork" | head -n 1)
+  echo "go_version=${gover:-unknown}"
+  echo "module=workspace"
+else
+  echo "go_source=$gomod"
+  gover=$(sed -n 's/^go[[:space:]]\{1,\}\([0-9][0-9.]*\).*/\1/p' "$gomod" | head -n 1)
+  echo "go_version=${gover:-unknown}"
+  mod=$(sed -n 's/^module[[:space:]]\{1,\}//p' "$gomod" | head -n 1)
+  echo "module=${mod:-unknown}"
+fi
+
+# Toolchain actually on PATH.
+if command -v go >/dev/null 2>&1; then
+  echo "toolchain=$(go env GOVERSION 2>/dev/null | sed 's/^go//')"
+  # GOTOOLCHAIN=auto can silently raise the service's go directive.
+  echo "gotoolchain=$(go env GOTOOLCHAIN 2>/dev/null)"
+  echo "gosumdb=$(go env GOSUMDB 2>/dev/null)"
+else
+  echo "toolchain=none"
+  echo "gotoolchain=unknown"
+  echo "gosumdb=unknown"
+fi
+
+# --- Existing OpenTelemetry --------------------------------------------------
+if [ -n "$gomod" ] && grep -q 'LinPr/go-bootstrap' "$gomod"; then
+  echo "otel_existing=go-bootstrap"
+elif [ -n "$gomod" ] && grep -q 'go.opentelemetry.io/otel' "$gomod"; then
+  echo "otel_existing=upstream"
+else
+  echo "otel_existing=none"
+fi
+
+if [ -n "$gomod" ]; then
+  # Require lines carry a version; replace lines carry "=>" and are reported
+  # separately, because a replace means local development, not a fetched module.
+  for m in otel http grpc gin resty task; do
+    v=$(grep -E "github.com/LinPr/go-bootstrap/$m v" "$gomod" 2>/dev/null \
+        | grep -v '=>' | awk '{print $2}' | head -n 1)
+    [ -n "$v" ] && echo "have_$m=$v"
+    if grep -qE "github.com/LinPr/go-bootstrap/$m => " "$gomod" 2>/dev/null; then
+      echo "replace_$m=$(grep -E "github.com/LinPr/go-bootstrap/$m => " "$gomod" | head -n 1 | sed 's/.*=> //')"
+    fi
+  done
+fi
+
+# --- Frameworks and logging --------------------------------------------------
+has_dep() { grep -q -- "$1" "$2" 2>/dev/null; }
+
+framework=""
+[ -n "$gomod" ] && has_dep 'gin-gonic/gin' "$gomod" && framework="$framework gin"
+[ -n "$gomod" ] && has_dep 'google.golang.org/grpc' "$gomod" && framework="$framework grpc"
+[ -n "$gomod" ] && has_dep 'labstack/echo' "$gomod" && framework="$framework echo"
+[ -n "$gomod" ] && has_dep 'gofiber/fiber' "$gomod" && framework="$framework fiber"
+[ -n "$gomod" ] && has_dep 'go-chi/chi' "$gomod" && framework="$framework chi"
+if [ -z "$framework" ] && [ -n "$gomod" ] && grep -rqs '"net/http"' --include='*.go' .; then
+  framework="net/http"
+fi
+echo "framework=$(echo "$framework" | xargs)"
+
+# Detect by actual imports, not by go.mod entries: logging libraries are very
+# often present only as indirect dependencies.
+logger=""
+grep -rqs '"log/slog"' --include='*.go' . && logger="$logger slog"
+grep -rqs '"go.uber.org/zap"' --include='*.go' . && logger="$logger zap"
+grep -rqs '"github.com/sirupsen/logrus"' --include='*.go' . && logger="$logger logrus"
+grep -rqs '"github.com/go-logr/logr"' --include='*.go' . && logger="$logger logr"
+echo "logger=$(echo "$logger" | xargs)"
+
+# --- Entry points ------------------------------------------------------------
+mains=$(grep -rls '^package main' --include='*.go' . 2>/dev/null | grep -v '_test.go' | head -n 5 | tr '\n' ' ')
+echo "entrypoints=$(echo "$mains" | xargs)"
+
+# --- Existing instrumentation ------------------------------------------------
+inst=""
+grep -rqs 'otelhttp' --include='*.go' . && inst="$inst otelhttp"
+grep -rqs 'otelgrpc' --include='*.go' . && inst="$inst otelgrpc"
+grep -rqs 'otelgin' --include='*.go' . && inst="$inst otelgin"
+grep -rqs 'bsotel\|go-bootstrap/otel' --include='*.go' . && inst="$inst go-bootstrap"
+echo "instrumented=$(echo "$inst" | xargs)"
+
+echo "done=1"
