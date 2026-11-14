@@ -1,21 +1,21 @@
 # go-bootstrap/task
 
-泛型并发任务池。
+A generic concurrent task pool.
 
-## 安装
+## Installation
 
 ```bash
 go get github.com/LinPr/go-bootstrap/task
 ```
 
-## 特性
+## Features
 
-- 固定 worker 数并发执行
-- 结果按提交顺序返回
-- 支持任意泛型类型
-- 支持 `context.Context` 取消
+- Concurrent execution with a fixed number of workers
+- Results returned in submission order
+- Works with any generic type
+- Cancellation via `context.Context`
 
-## 快速开始
+## Usage
 
 ```go
 package main
@@ -44,9 +44,8 @@ func main() {
 }
 ```
 
-## 测试
+## Test
 
 ```bash
-cd task
-go test ./...
+cd task && go test ./...
 ```
