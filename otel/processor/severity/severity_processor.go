@@ -1,4 +1,4 @@
-package otel
+package severity
 
 import (
 	"context"
@@ -19,7 +19,7 @@ type severityProcessor struct {
 var _ log.Processor = (*severityProcessor)(nil)
 
 // newSeverityProcessor wraps downstream with a minimum severity floor.
-func newSeverityProcessor(downstream log.Processor, minSeverity otellog.Severity) *severityProcessor {
+func NewSeverityProcessor(downstream log.Processor, minSeverity otellog.Severity) *severityProcessor {
 	return &severityProcessor{
 		Processor:   downstream,
 		minSeverity: minSeverity,

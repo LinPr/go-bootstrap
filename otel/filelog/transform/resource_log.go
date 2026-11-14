@@ -1,5 +1,3 @@
-package transform
-
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
@@ -8,6 +6,7 @@ package transform
 
 // Package transform provides transformations from SDK log data types to OTLP
 // data types.
+package transform
 
 import (
 	"math"

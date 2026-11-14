@@ -66,5 +66,4 @@ func NewBaggageHandler(handler slog.Handler, opts ...Option) slog.Handler {
 	}
 
 	return bh
-
 }

@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/LinPr/go-bootstrap/otel"
-	"github.com/LinPr/go-bootstrap/otel/slogbaggage"
+	"github.com/LinPr/go-bootstrap/otel/handler/slogbaggage"
 )
 
 // func NewTestOtelConfig() *otel.Config {

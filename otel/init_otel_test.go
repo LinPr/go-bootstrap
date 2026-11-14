@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/LinPr/go-bootstrap/otel/handler/slogcallerdepth"
 	"github.com/LinPr/go-bootstrap/otel/zapsugar"
 	"github.com/go-logr/logr"
 	"github.com/sirupsen/logrus"
@@ -223,4 +226,143 @@ func addBaggageToCtx(ctx context.Context, pairs ...string) context.Context {
 	}
 	bag, _ := baggage.New(members...)
 	return baggage.ContextWithBaggage(ctx, bag)
+}
+
+func sourceFunc(r slog.Record) string {
+	src := r.Source()
+	if src == nil {
+		return "<nil>"
+	}
+	fn := src.Function
+	if i := strings.LastIndex(fn, "/"); i >= 0 {
+		fn = fn[i+1:] // 去掉导入路径
+	}
+	if i := strings.Index(fn, "."); i >= 0 {
+		fn = fn[i+1:] // 去掉包名，保留 "Func" 或 "(*T).Method"
+	}
+	return fn
+}
+
+//go:noinline
+func callslog(ctx context.Context, msg string) {
+	slog.ErrorContext(ctx, msg)
+}
+
+// handleRequest 是业务代码，它不碰 slog，只调 callslog。
+// 这里才是期望出现在 source 里的位置（即调用 callslog 的那一行）。
+//
+//go:noinline
+func handleRequest(ctx context.Context, msg string) {
+	callslog(ctx, msg)
+}
+
+// serviceA 再往上包一层，模拟 service -> handleRequest -> callslog 的三段结构，
+// 用来说明 skip=2 时仍然能穿过两层包装落回 serviceA。
+//
+//go:noinline
+func serviceA(ctx context.Context, msg string) {
+	handleRequest(ctx, msg)
+}
+
+// recordSink 只是一个观测点：它不修正任何东西，只把收到的 Record 记下来，
+// 该 Record 的 PC 已经被 slogcallerdepth 改写过了。
+type recordSink struct {
+	inner slog.Handler
+	mu    sync.Mutex
+	last  slog.Record
+}
+
+func (s *recordSink) Enabled(ctx context.Context, l slog.Level) bool {
+	return s.inner.Enabled(ctx, l)
+}
+
+func (s *recordSink) Handle(ctx context.Context, r slog.Record) error {
+	s.mu.Lock()
+	s.last = r.Clone()
+	s.mu.Unlock()
+	return s.inner.Handle(ctx, r)
+}
+
+func (s *recordSink) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &recordSink{inner: s.inner.WithAttrs(attrs)}
+}
+
+func (s *recordSink) WithGroup(name string) slog.Handler {
+	return &recordSink{inner: s.inner.WithGroup(name)}
+}
+
+// TestSlogCallerDepth 独立初始化一份 otel provider，走和 TestOtelLogger 相同的
+// 初始化路径，然后用 slog 正常打印，观察 caller 落在哪一行。不做断言。
+func TestSlogCallerDepth(t *testing.T) {
+	previousSlog := slog.Default()
+	t.Cleanup(func() {
+		slog.SetDefault(previousSlog)
+		globalProvider = nil
+	})
+
+	globalProvider = nil
+
+	if _, err := NewOtelProviders(newLoggerTestConfig(LoggerTypeSlog)); err != nil {
+		t.Fatalf("failed to initialize provider: %v", err)
+	}
+	t.Cleanup(func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := ShutdownOtelProvider(shutdownCtx); err != nil {
+			t.Errorf("failed to shutdown provider: %v", err)
+		}
+	})
+
+	// 生产链路上那个 handler：otelslog.NewHandler("global", WithSource(true))，
+	// 由 setupLoggerBridge 包装成 slog.New 后 SetDefault。
+	otelHandler := slog.Default().Handler()
+	t.Logf("wrapped handler = %T", otelHandler)
+
+	ctx := t.Context()
+
+	// callslog 用的是包级 slog.ErrorContext，所以要把装饰后的 logger 装回 default，
+	// 这样业务代码一个字都不用改，修复完全发生在初始化阶段。
+	cases := []struct {
+		name string
+		skip int
+		run  func()
+	}{
+		{
+			name: "skip=0",
+			skip: 0,
+			run:  func() { slog.ErrorContext(ctx, "direct") },
+		},
+		{
+			name: "skip=1",
+			skip: 1,
+			run:  func() { handleRequest(ctx, "one wrapper") },
+		},
+		{
+			name: "skip=2",
+			skip: 2,
+			run:  func() { serviceA(ctx, "two wrappers") },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// sink 在 slogcallerdepth 里面，拿到的已经是修正后的 PC。
+			sink := &recordSink{inner: otelHandler}
+			h := slogcallerdepth.NewCallerDepthHandler(sink, tc.skip)
+			slog.SetDefault(slog.New(h))
+			t.Cleanup(func() { slog.SetDefault(slog.New(otelHandler)) })
+
+			tc.run()
+
+			r := sink.last
+			src := r.Source()
+			if src == nil {
+				t.Fatalf("record has no source (PC == 0)")
+			}
+			t.Logf("source = %s (%s:%d)", sourceFunc(r), src.File, src.Line)
+		})
+	}
+
+	// 等 stdout exporter 把记录刷出去。
+	time.Sleep(2 * time.Second)
 }
