@@ -235,10 +235,10 @@ func sourceFunc(r slog.Record) string {
 	}
 	fn := src.Function
 	if i := strings.LastIndex(fn, "/"); i >= 0 {
-		fn = fn[i+1:] // 去掉导入路径
+		fn = fn[i+1:] // drop the import path
 	}
 	if i := strings.Index(fn, "."); i >= 0 {
-		fn = fn[i+1:] // 去掉包名，保留 "Func" 或 "(*T).Method"
+		fn = fn[i+1:] // drop the package name, keep "Func" or "(*T).Method"
 	}
 	return fn
 }
@@ -248,24 +248,26 @@ func callslog(ctx context.Context, msg string) {
 	slog.ErrorContext(ctx, msg)
 }
 
-// handleRequest 是业务代码，它不碰 slog，只调 callslog。
-// 这里才是期望出现在 source 里的位置（即调用 callslog 的那一行）。
+// handleRequest is business code: it never touches slog, it only calls callslog.
+// This is where the source is expected to point, i.e. the line calling callslog.
 //
 //go:noinline
 func handleRequest(ctx context.Context, msg string) {
 	callslog(ctx, msg)
 }
 
-// serviceA 再往上包一层，模拟 service -> handleRequest -> callslog 的三段结构，
-// 用来说明 skip=2 时仍然能穿过两层包装落回 serviceA。
+// serviceA adds one more wrapper layer, simulating the
+// service -> handleRequest -> callslog chain, to show that skip=2 still walks
+// past two wrappers and lands on serviceA.
 //
 //go:noinline
 func serviceA(ctx context.Context, msg string) {
 	handleRequest(ctx, msg)
 }
 
-// recordSink 只是一个观测点：它不修正任何东西，只把收到的 Record 记下来，
-// 该 Record 的 PC 已经被 slogcallerdepth 改写过了。
+// recordSink is just an observation point: it fixes nothing, it only stores the
+// Record it receives. That Record's PC has already been rewritten by
+// slogcallerdepth.
 type recordSink struct {
 	inner slog.Handler
 	mu    sync.Mutex
@@ -291,8 +293,9 @@ func (s *recordSink) WithGroup(name string) slog.Handler {
 	return &recordSink{inner: s.inner.WithGroup(name)}
 }
 
-// TestSlogCallerDepth 独立初始化一份 otel provider，走和 TestOtelLogger 相同的
-// 初始化路径，然后用 slog 正常打印，观察 caller 落在哪一行。不做断言。
+// TestSlogCallerDepth initializes a dedicated otel provider through the same
+// path as TestOtelLogger, then logs normally with slog to observe which line the
+// caller lands on. It makes no assertions.
 func TestSlogCallerDepth(t *testing.T) {
 	previousSlog := slog.Default()
 	t.Cleanup(func() {
@@ -313,15 +316,16 @@ func TestSlogCallerDepth(t *testing.T) {
 		}
 	})
 
-	// 生产链路上那个 handler：otelslog.NewHandler("global", WithSource(true))，
-	// 由 setupLoggerBridge 包装成 slog.New 后 SetDefault。
+	// The handler used in production: otelslog.NewHandler("global", WithSource(true)),
+	// wrapped by setupLoggerBridge into slog.New and installed with SetDefault.
 	otelHandler := slog.Default().Handler()
 	t.Logf("wrapped handler = %T", otelHandler)
 
 	ctx := t.Context()
 
-	// callslog 用的是包级 slog.ErrorContext，所以要把装饰后的 logger 装回 default，
-	// 这样业务代码一个字都不用改，修复完全发生在初始化阶段。
+	// callslog uses the package-level slog.ErrorContext, so install the decorated
+	// logger back as the default: business code stays untouched and the fix
+	// happens entirely at initialization time.
 	cases := []struct {
 		name string
 		skip int
@@ -346,7 +350,7 @@ func TestSlogCallerDepth(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// sink 在 slogcallerdepth 里面，拿到的已经是修正后的 PC。
+			// sink lives inside slogcallerdepth, so the PC is already corrected.
 			sink := &recordSink{inner: otelHandler}
 			h := slogcallerdepth.NewCallerDepthHandler(sink, tc.skip)
 			slog.SetDefault(slog.New(h))
@@ -363,6 +367,6 @@ func TestSlogCallerDepth(t *testing.T) {
 		})
 	}
 
-	// 等 stdout exporter 把记录刷出去。
+	// Wait for the stdout exporter to flush the records.
 	time.Sleep(2 * time.Second)
 }
