@@ -1,0 +1,172 @@
+// Package config holds the observability part of this service's configuration.
+//
+// Generated from the go-bootstrap skill. There is deliberately no Init wrapper:
+// main loads the file, maps it with toOtel, and calls bsotel.NewOtelProviders.
+//
+// Adapt the struct tags and validation to what the service already uses for its
+// own settings. The YAML library here is a placeholder — swap it for the one the
+// service already depends on (toml, viper, koanf) and keep the shape.
+package config
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+
+	bsotel "github.com/LinPr/go-bootstrap/otel"
+	"gopkg.in/yaml.v3"
+)
+
+// Config is the service configuration. Observability is a top-level section,
+// a sibling of whatever else the service defines.
+type Config struct {
+	Observability Observability `yaml:"observability"`
+}
+
+// Observability mirrors only the fields this service exposes. Parsing directly
+// into bsotel.Config does not work: those structs carry no yaml tags, so
+// multi-word fields such as service_name and sampling_ratio decode to zero.
+type Observability struct {
+	ServiceName    string `yaml:"service_name"`
+	ServiceVersion string `yaml:"service_version"`
+	Trace          Trace  `yaml:"trace"`
+	Metric         Metric `yaml:"metric"`
+	Log            Log    `yaml:"log"`
+}
+
+type Trace struct {
+	Enable        bool              `yaml:"enable"`
+	Exporter      string            `yaml:"exporter"` // stdout | http | grpc
+	RemoteAddr    string            `yaml:"remote_addr"`
+	Headers       map[string]string `yaml:"headers"`
+	Pretty        bool              `yaml:"pretty"`
+	SamplingRatio float64           `yaml:"sampling_ratio"`
+}
+
+type Metric struct {
+	Enable               bool              `yaml:"enable"`
+	Exporter             string            `yaml:"exporter"` // stdout | http | grpc
+	RemoteAddr           string            `yaml:"remote_addr"`
+	Headers              map[string]string `yaml:"headers"`
+	Pretty               bool              `yaml:"pretty"`
+	IntervalSeconds      int               `yaml:"interval_seconds"`
+	EnableRuntimeMetrics bool              `yaml:"enable_runtime_metrics"`
+	CardinalityLimit     int               `yaml:"cardinality_limit"`
+}
+
+type Log struct {
+	Enable              bool              `yaml:"enable"`
+	Logger              string            `yaml:"logger"`   // slog | zap
+	Exporter            string            `yaml:"exporter"` // stdout | http | grpc | file | file_json | file_otlp_json
+	Level               string            `yaml:"level"`    // debug | info | warn | error
+	RemoteAddr          string            `yaml:"remote_addr"`
+	Headers             map[string]string `yaml:"headers"`
+	Pretty              bool              `yaml:"pretty"`
+	AttributeCountLimit int               `yaml:"attribute_count_limit"`
+	Rotate              Rotate            `yaml:"rotate"`
+}
+
+// Rotate keeps its own tags because bsotel.Rotate tags the fields maxmb/maxday,
+// not the max_mb/max_day a config file is expected to use.
+type Rotate struct {
+	Filename   string `yaml:"filename"`
+	MaxMB      int    `yaml:"max_mb"`
+	MaxDay     int    `yaml:"max_day"`
+	MaxBackups int    `yaml:"max_backups"`
+	LocalTime  bool   `yaml:"local_time"`
+	Compress   bool   `yaml:"compress"`
+}
+
+// Load reads and validates the configuration file.
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config %s: %w", path, err)
+	}
+
+	var cfg Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	return &cfg, nil
+}
+
+// validate rejects the mistakes the SDK accepts silently. An empty service name
+// becomes "go-bootstrap"; an unknown exporter fails much later with a generic
+// message; logrus and logr are accepted and install nothing.
+func (c *Config) validate() error {
+	o := &c.Observability
+	if o.ServiceName == "" {
+		return fmt.Errorf("observability.service_name is required")
+	}
+
+	for signal, exporter := range map[string]string{
+		"trace":  o.Trace.Exporter,
+		"metric": o.Metric.Exporter,
+		"log":    o.Log.Exporter,
+	} {
+		allowed := map[string][]string{
+			"trace":  {"stdout", "http", "grpc"},
+			"metric": {"stdout", "http", "grpc"},
+			"log":    {"stdout", "http", "grpc", "file", "file_json", "file_otlp_json"},
+		}[signal]
+		if !slices.Contains(allowed, exporter) {
+			return fmt.Errorf("observability.%s.exporter %q is not supported; use one of %s",
+				signal, exporter, strings.Join(allowed, ", "))
+		}
+	}
+
+	if !slices.Contains([]string{"", "slog", "zap"}, o.Log.Logger) {
+		return fmt.Errorf("observability.log.logger %q installs nothing; use slog or zap", o.Log.Logger)
+	}
+	return nil
+}
+
+// ToOtel maps the service configuration onto the SDK struct. Start from
+// DefaultConfig: a zero-value Config disables every signal.
+func (c *Config) ToOtel() *bsotel.Config {
+	o := &c.Observability
+	cfg := bsotel.DefaultConfig()
+
+	cfg.ServiceName = o.ServiceName
+	cfg.ServiceVersion = o.ServiceVersion
+
+	cfg.Trace.Enable = o.Trace.Enable
+	cfg.Trace.Exporter = bsotel.ExporterType(o.Trace.Exporter)
+	cfg.Trace.RemoteAddr = o.Trace.RemoteAddr
+	cfg.Trace.Headers = o.Trace.Headers
+	cfg.Trace.Pretty = o.Trace.Pretty
+	cfg.Trace.SamplingRatio = o.Trace.SamplingRatio
+
+	cfg.Metric.Enable = o.Metric.Enable
+	cfg.Metric.Exporter = bsotel.ExporterType(o.Metric.Exporter)
+	cfg.Metric.RemoteAddr = o.Metric.RemoteAddr
+	cfg.Metric.Headers = o.Metric.Headers
+	cfg.Metric.Pretty = o.Metric.Pretty
+	cfg.Metric.IntervalSeconds = o.Metric.IntervalSeconds
+	cfg.Metric.EnableRuntimeMetrics = o.Metric.EnableRuntimeMetrics
+	cfg.Metric.CardinalityLimit = o.Metric.CardinalityLimit
+
+	cfg.Log.Enable = o.Log.Enable
+	cfg.Log.Logger = bsotel.LoggerType(o.Log.Logger)
+	cfg.Log.Exporter = bsotel.ExporterType(o.Log.Exporter)
+	cfg.Log.Level = o.Log.Level
+	cfg.Log.RemoteAddr = o.Log.RemoteAddr
+	cfg.Log.Headers = o.Log.Headers
+	cfg.Log.Pretty = o.Log.Pretty
+	cfg.Log.AttributeCountLimit = o.Log.AttributeCountLimit
+	cfg.Log.Rotate = bsotel.Rotate{
+		Filename:   o.Log.Rotate.Filename,
+		MaxMB:      o.Log.Rotate.MaxMB,
+		MaxDay:     o.Log.Rotate.MaxDay,
+		MaxBackups: o.Log.Rotate.MaxBackups,
+		LocalTime:  o.Log.Rotate.LocalTime,
+		Compress:   o.Log.Rotate.Compress,
+	}
+
+	return cfg
+}

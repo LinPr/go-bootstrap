@@ -1,0 +1,52 @@
+# The observability block is top-level: nothing wraps it, and the service's other
+# configuration sections sit beside it, not around it.
+#
+# Every value here is read by config.go and mapped onto bsotel.Config. The struct
+# in that file is the business-side schema; bsotel.Config is what the SDK takes.
+observability:
+  service_name: go-bootstrap-example
+  service_version: 0.1.0
+
+  trace:
+    enable: true
+    exporter: stdout        # stdout | http | grpc
+    # HTTP takes a full signal URL; gRPC takes host:port.
+    # remote_addr: http://127.0.0.1:4318/v1/traces
+    # remote_addr: 127.0.0.1:4317
+    # headers:
+    #   Authorization: Basic <token>
+    pretty: false
+    sampling_ratio: 1.0
+
+  metric:
+    enable: true
+    exporter: stdout        # stdout | http | grpc
+    # remote_addr: http://127.0.0.1:4318/v1/metrics
+    # headers:
+    #   Authorization: Basic <token>
+    pretty: false
+    interval_seconds: 1     # 30 in a real service; shortened so this demo flushes
+    enable_runtime_metrics: false
+    cardinality_limit: 2000
+    # The Prometheus reader is always registered by the SDK. Serve it yourself
+    # with promhttp.Handler() on your own address; there is no exporter value
+    # that turns it off.
+
+  log:
+    enable: true
+    logger: slog            # slog | zap (logrus and logr are accepted but install nothing)
+    exporter: stdout        # stdout | http | grpc | file | file_json | file_otlp_json
+    level: debug            # debug | info | warn | error
+    pretty: true
+    attribute_count_limit: 128
+    # remote_addr: http://127.0.0.1:4318/v1/logs
+    # headers:
+    #   Authorization: Basic <token>
+    # rotate applies only to the file exporters.
+    rotate:
+      filename: stdout      # a real path rotates via lumberjack; "stdout" keeps it on stdout
+      max_mb: 1024
+      max_day: 1
+      max_backups: 7
+      local_time: true
+      compress: true

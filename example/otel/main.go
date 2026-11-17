@@ -1,6 +1,6 @@
 // Command otel is the expected end state of the /go-bootstrap:otel skill:
-// initialize the SDK once in main, then instrument the net/http and gRPC
-// boundaries of the service.
+// read the configuration file, hand the parsed values to NewOtelProviders once
+// in main, then instrument the net/http and gRPC boundaries of the service.
 //
 // Run it from the example module:
 //
@@ -8,7 +8,7 @@
 //
 // The example starts a gRPC health server and an HTTP server on ephemeral
 // loopback ports, sends one request through both layers, and prints the
-// resulting logs, spans and metrics with the stdout exporters.
+// resulting logs, spans and metrics with the exporters named in config.yaml.
 package main
 
 import (
@@ -21,11 +21,35 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"time"
 
-	"github.com/LinPr/go-bootstrap/example/otel/internal/observability"
+	bsotel "github.com/LinPr/go-bootstrap/otel"
+	"github.com/LinPr/go-bootstrap/otel/handler/slogbaggage"
 	"go.opentelemetry.io/otel"
 )
+
+// configPath returns the config file location. A real service takes this from a
+// flag or from its own settings layer; the example looks next to its own source
+// so it runs the same from the module directory and from the repository root.
+func configPath() string {
+	if p := os.Getenv("BS_OTEL_CONFIG"); p != "" {
+		return p
+	}
+	return filepath.Join(exampleDir(), "config.yaml")
+}
+
+// exampleDir locates the directory holding config.yaml. `go run` builds the
+// binary in a temp dir, so os.Executable is useless here; runtime.Caller gives
+// the source location instead.
+func exampleDir() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return "."
+	}
+	return filepath.Dir(file)
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -40,19 +64,35 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Phase 3 of the skill: exactly one Init call, before the servers start.
-	shutdown, err := observability.Init(ctx)
+	// Phase 3, without a wrapper: the service loads its own config file, maps
+	// it onto the SDK struct, and calls NewOtelProviders once, before serving.
+	cfg, err := loadConfig(configPath())
 	if err != nil {
 		return err
+	}
+	cfg.applyEndpointOverride()
+
+	if _, err := bsotel.NewOtelProviders(cfg.toOtel()); err != nil {
+		return fmt.Errorf("initialize otel: %w", err)
 	}
 	// Deferred first, so it runs last: servers stop before telemetry is flushed.
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := shutdown(shutdownCtx); err != nil {
-			slog.Error("observability shutdown", "error", err)
+		if err := bsotel.ShutdownOtelProvider(shutdownCtx); err != nil {
+			// The slog bridge is already stopped here; stderr is what is left.
+			fmt.Fprintf(os.Stderr, "observability shutdown: %v\n", err)
 		}
 	}()
+
+	// Wrap the bridge the SDK installed to put baggage members on every record.
+	// This runs after NewOtelProviders, which calls slog.SetDefault itself.
+	slog.SetDefault(slog.New(
+		slogbaggage.NewBaggageHandler(
+			slog.Default().Handler(),
+			slogbaggage.WithBaggageMembers("x-request-id", "x-tenant-id"),
+		),
+	))
 
 	m, err := newDemoMetrics()
 	if err != nil {

@@ -1,0 +1,111 @@
+//go:build integration
+
+// Generated from the go-bootstrap skill. Run with:
+//
+//	go test -tags integration ./...
+//
+// Remove the build tag once the service has its own test helper for providers.
+package config
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	bsotel "github.com/LinPr/go-bootstrap/otel"
+)
+
+const sample = `
+observability:
+  service_name: config-test
+  service_version: 0.0.0
+  trace:
+    enable: true
+    exporter: stdout
+    sampling_ratio: 1.0
+  metric:
+    enable: false
+    exporter: stdout
+  log:
+    enable: true
+    exporter: stdout
+    level: debug
+    logger: slog
+    rotate:
+      filename: stdout
+      max_mb: 10
+      max_day: 1
+`
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	return path
+}
+
+// TestLoadMapsFileValues is the assertion that parsing directly into
+// bsotel.Config would fail: the values here only arrive if the service has its
+// own tagged struct.
+func TestLoadMapsFileValues(t *testing.T) {
+	cfg, err := Load(writeConfig(t, sample))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	otelCfg := cfg.ToOtel()
+	if got := otelCfg.ServiceName; got != "config-test" {
+		t.Errorf("ServiceName = %q, want config-test", got)
+	}
+	if !otelCfg.Trace.Enable {
+		t.Error("Trace.Enable = false, want true")
+	}
+	if got := otelCfg.Trace.SamplingRatio; got != 1.0 {
+		t.Errorf("SamplingRatio = %v, want 1.0", got)
+	}
+	if got := otelCfg.Log.Rotate.MaxMB; got != 10 {
+		t.Errorf("Rotate.MaxMB = %d, want 10", got)
+	}
+	if otelCfg.Metric.Enable {
+		t.Error("Metric.Enable = true, want false: the file declined metrics")
+	}
+}
+
+func TestLoadRejectsInvalidConfig(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty service name": "observability:\n  trace:\n    exporter: stdout\n",
+		"unknown exporter":   "observability:\n  service_name: x\n  trace:\n    exporter: kafka\n",
+		"no-op logger":       "observability:\n  service_name: x\n  log:\n    logger: logrus\n",
+	} {
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Errorf("%s: Load succeeded, want error", name)
+		}
+	}
+}
+
+// TestInitSmoke checks that the mapped config initializes and shuts down.
+func TestInitSmoke(t *testing.T) {
+	cfg, err := Load(writeConfig(t, sample))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, err := bsotel.NewOtelProviders(cfg.ToOtel()); err != nil {
+		t.Fatalf("NewOtelProviders: %v", err)
+	}
+
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	slog.InfoContext(context.Background(), "config mapped")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := bsotel.ShutdownOtelProvider(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+}

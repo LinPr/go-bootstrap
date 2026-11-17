@@ -202,39 +202,127 @@ the file is part of the plan; do not start Phase 3 before the approval.
 For a first integration, prefer `stdout` exporters for everything. Switching to
 `http`/`grpc` is Phase 6, after the wiring is proven.
 
-## Phase 3 — Generate the bootstrap wrapper
+## Phase 3 — Configure and initialize, without a wrapper
 
-Before writing it, read `references/config.md`'s "Merge semantics". Three behaviours
-there silently produce wrong code: `bool` fields such as `Enable` are assigned
-directly, the numeric fields treat zero as "keep the default", and an empty
+**Do not generate an `internal/observability` package with `func Init(ctx) (func() error, error)`.**
+That layer is a wrapper this skill used to recommend and it is not what a service
+should have: it hides the mapping from the service's configuration to the SDK struct,
+and it gives the service a second config schema to keep in sync. The service calls
+`bsotel.NewOtelProviders` directly, once, from `main`.
+
+Before writing the mapping, read `references/config.md`'s "Merge semantics". Three
+behaviours there silently produce wrong code: `bool` fields such as `Enable` are
+assigned directly, the numeric fields treat zero as "keep the default", and an empty
 `ServiceName` falls back to `go-bootstrap` instead of failing.
 
-Copy `templates/otel_bootstrap.go.tmpl` into the service as
-`internal/observability/otel.go` and adapt it. It must:
+### Parse straight into `bsotel.Config` does not work
 
-- start from `bsotel.DefaultConfig()`
-- take service name/version from configuration or build info, never a literal, and
-  fail initialization when the name is empty
-- set the three `Enable` fields from Phase 2
-- return a shutdown function that honors a caller-supplied `context`
-- be called exactly once, from `main`, before the server starts
+`Config`, `LogConfig`, `TraceConfig` and `MetricConfig` carry **no yaml or json
+tags**, so decoding a file into the SDK struct leaves `service_name`,
+`sampling_ratio`, `interval_seconds` and every other multi-word field at its zero
+value, with no error. Verified: a YAML file decoded into `bsotel.Config` kept
+`service.name = "go-bootstrap"` and `sampling_ratio = 0`.
 
-Then wire it into `main`:
+So the service owns a small config struct with explicit tags, and maps it across.
+`example/otel/config.go` is the reference implementation; copy its shape rather than
+inventing another one:
 
 ```go
-shutdown, err := observability.Init(ctx, observability.Config{ /* ... */ })
-if err != nil {
-    log.Fatalf("observability: %v", err)
+type Config struct {
+    Observability ObservabilityConfig `yaml:"observability"`
 }
-defer shutdown(context.Background()) // in a real service, use a timeout
+
+func (c *Config) toOtel() *bsotel.Config {
+    cfg := bsotel.DefaultConfig()          // never bsotel.Config{}
+    cfg.ServiceName = c.Observability.ServiceName
+    cfg.Trace.Enable = c.Observability.Trace.Enable
+    ...
+    return cfg
+}
 ```
 
-Write the fatal-error path **before** you debug it: once `shutdown` has stopped the
-slog handler, `slog.Error` writes nowhere and the process exits with a status and no
-message. Report startup and shutdown failures on `os.Stderr` (`fmt.Fprintf`) or shut
-down last.
+The YAML/TOML library is the service's choice — match whatever it already uses
+(`gopkg.in/yaml.v3`, `BurntSushi/toml`, viper). The structure is what matters.
 
-Gate: `go build ./...` passes.
+### Config lives at the top level
+
+The observability block is a **sibling** of the service's other sections, not nested
+inside one of them:
+
+```yaml
+observability:
+  service_name: vnet-bff
+  service_version: 1.0.0
+  trace:
+    enable: true
+    exporter: http                          # stdout | http | grpc
+    remote_addr: http://127.0.0.1:4318/v1/traces
+    headers:
+      Authorization: Basic <token>
+    pretty: true
+    sampling_ratio: 1.0
+  metric:
+    enable: true
+    exporter: http                          # stdout | http | grpc
+    remote_addr: http://127.0.0.1:4318/v1/metrics
+    interval_seconds: 30
+    enable_runtime_metrics: true
+    cardinality_limit: 2000
+  log:
+    enable: true
+    logger: slog                            # slog | zap
+    exporter: http                          # stdout | http | grpc | file | file_json | file_otlp_json
+    level: debug
+    pretty: false
+    attribute_count_limit: 128
+    rotate:                                 # file exporters only
+      filename: ./logs/vnet-bff.log
+      max_mb: 1024
+      max_day: 1
+      max_backups: 1
+      local_time: true
+      compress: true
+```
+
+Rules for the schema:
+
+- top-level `observability:`; do not bury it under `server:` or `app:`
+- one `enable` per signal, so a declined signal is off on purpose (Phase 2)
+- `exporter` is validated at load time against the values in `references/config.md`;
+  an unknown string otherwise fails with a generic unsupported-exporter message from
+  deep inside initialization
+- `service_name` is validated as non-empty, because an empty one becomes
+  `go-bootstrap` silently
+- HTTP exporters take a full signal URL, gRPC ones take `host:port`; both are
+  insecure
+- `logger` is constrained to `slog` or `zap`; `logrus` and `logr` are accepted by the
+  SDK and install nothing
+
+### Wire it into `main`
+
+```go
+cfg, err := loadConfig(path)        // the service's own loader, with validation
+if err != nil {
+    return fmt.Errorf("config: %w", err)
+}
+if _, err := bsotel.NewOtelProviders(cfg.toOtel()); err != nil {
+    return fmt.Errorf("initialize otel: %w", err)
+}
+defer func() {
+    ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+    defer cancel()
+    if err := bsotel.ShutdownOtelProvider(ctx); err != nil {
+        fmt.Fprintf(os.Stderr, "observability shutdown: %v\n", err)  // slog is gone here
+    }
+}()
+```
+
+Call it exactly once, before the server starts, and defer the shutdown before
+anything else so it runs last. Report startup and shutdown failures on `os.Stderr`: a
+failure printed after the slog handler stopped goes nowhere.
+
+Gate: `go build ./...` passes, and the service starts with values read from the file —
+change `service_name` in the config and confirm the exported resource reflects it.
 
 ## Phase 4 — Route logs into OTel
 
@@ -315,11 +403,11 @@ Only after Phase 5 is green:
   `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_INSECURE`) are what a platform
   team will set. **The modules do not read them**: `NewOtelProviders` takes explicit
   `RemoteAddr`/`Headers` fields, so honour these variables in the service's own
-  settings layer if the platform team expects them. The template here has no env
-  handling either — the `example/otel` reference service adds a `BS_OTEL_ENDPOINT`
-  override only so `scripts/weaver_check.sh` can point it at its OTLP listener.
-  Copying that override into a real service is fine; claiming the variables work
-  without wiring them is not.
+  settings layer if the platform team expects them — that is, read them in `Load`
+  and apply them before `ToOtel`. Neither the template nor `example/otel` maps them;
+  the example adds a `BS_OTEL_ENDPOINT` override only so `scripts/weaver_check.sh`
+  can point it at its OTLP listener. Copying that override into a real service is
+  fine; claiming the variables work without wiring them is not.
 
 Gate: telemetry shows up in the collector, and `/metrics` responds if exposed.
 
@@ -403,7 +491,8 @@ bash scripts/weaver_check.sh -c '<command that starts the service>' -o ./otel-re
 It exports `BS_OTEL_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and `OTEL_EXPORTER_OTLP_INSECURE=true` to the
 service. The service has to read at least one of them — `example/otel` reads
-`BS_OTEL_ENDPOINT`; a generated wrapper that reads none will export to stdout and the
+`BS_OTEL_ENDPOINT` and switches all three signals to gRPC; a config-driven service
+that reads none will keep the exporters from its file, export to stdout, and the
 harness will (correctly) report that it measured nothing. Pass `-d` to change the
 inactivity timeout, `-p` to move the OTLP port (the admin port follows at `-p + 3`).
 
@@ -495,9 +584,10 @@ Report:
 | `references/capability-matrix.md` | the service is on Go 1.23–1.26.9 |
 | `references/pitfalls.md` | before finishing; these are failure modes seen in practice |
 | `references/api-surface.md` | offline fallback when `go doc` is unavailable |
-| `templates/otel_bootstrap.go.tmpl` | Phase 3 |
+| `templates/otel_config.go.tmpl` | Phase 3 — the service-side config struct and its mapping |
+| `templates/otel_config_test.go.tmpl` | Phase 3 — asserts the file values actually arrive |
 | `templates/otel_conformance_report.md.tmpl` | Phase 8 — the report skeleton |
 | `scripts/detect.sh` | Phase 0 |
 | `scripts/weaver_check.sh` | Phase 8 — start weaver, run the service, produce the report |
 | `scripts/conformance_report.py` | Phase 8 — regenerate the Markdown from `live_check.json` |
-| `example/otel` in the repository | you want the reference end state: init, net/http, gRPC and the four data-store clients in one runnable service |
+| `example/otel` in the repository | you want the reference end state: a `config.yaml`, net/http, gRPC and the four data-store clients in one runnable service |

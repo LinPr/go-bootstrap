@@ -22,8 +22,9 @@ go run github.com/LinPr/go-bootstrap/example/taskpool
 
 | File | Role |
 | --- | --- |
-| `otel/internal/observability/otel.go` | Phase 3: one `Init` starting from `DefaultConfig`, returning a shutdown function |
-| `otel/main.go` | calls `Init` once, starts both servers, makes one end-to-end request |
+| `otel/config.yaml` | the service configuration; `observability` is a top-level section |
+| `otel/config.go` | Phase 3: the service's own config struct, its validation, and the mapping onto `bsotel.Config` |
+| `otel/main.go` | loads the file, calls `bsotel.NewOtelProviders` once, starts both servers, makes one end-to-end request |
 | `otel/http.go` | Phase 5: `NewHttpServerOtelHandler` + a client with the OTel transport |
 | `otel/grpc.go` | Phase 5: `otelgrpc` spans plus `bsgrpc` baggage, logging and payload metrics |
 | `otel/metrics.go` | application instruments created after the meter provider is installed |
@@ -31,6 +32,10 @@ go run github.com/LinPr/go-bootstrap/example/taskpool
 | `otel/redis.go` | Phase 5b: `redisotel` hooks on a go-redis v9 client, miniredis in process |
 | `otel/kafka.go` | Phase 5b: `kotel` hooks on a franz-go client, kfake in process |
 | `otel/mongo.go` | Phase 5b: `otelmongo` command monitor; skipped unless `MONGO_URI` is set |
+
+There is no `internal/observability` wrapper and no `Init` layer. The service reads
+its own configuration, maps it onto `bsotel.Config`, and hands it to
+`NewOtelProviders` directly — the same shape a business service should use.
 
 The flow is one trace across both protocols:
 
@@ -60,9 +65,9 @@ Things the skill tells you not to do, and this example does not:
 - it uses full URLs for HTTP exporters and `host:port` for gRPC ones
 - it shuts down with a timeout
 
-To send to a collector instead of stdout, edit the commented block in
-`otel/internal/observability/otel.go` and point the three exporters at your
-Collector. Both OTLP exporters are insecure; terminate TLS in the Collector.
+To send to a collector instead of stdout, edit `otel/config.yaml`: set each
+`exporter` to `http` or `grpc` and give the matching `remote_addr`. Both OTLP
+exporters are insecure; terminate TLS in the Collector.
 `BS_OTEL_ENDPOINT` switches all three signals to gRPC at once, which is how the
 skill's `scripts/weaver_check.sh` runs its conformance check:
 
