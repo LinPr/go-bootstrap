@@ -14,6 +14,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,7 +29,9 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("example failed", "error", err)
+		// run's deferred shutdown has already stopped the telemetry pipeline, so
+		// the slog handler is dead here. stderr is the only sink still open.
+		fmt.Fprintf(os.Stderr, "example failed: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -104,9 +107,43 @@ func run() error {
 		return requestErr
 	}
 
+	// Phase 5b: the data stores behind the service, each instrumented on the
+	// client the service already owns.
+	if err := runDataStoreDemos(ctx); err != nil {
+		return err
+	}
+
 	// The trace batch timeout is 1s and the metric interval is 1s; wait for
 	// both exporters to flush before the shutdown messages.
 	time.Sleep(2 * time.Second)
+	return nil
+}
+
+// runDataStoreDemos instruments the data stores a real service talks to. Each
+// one is opt-in by its own dependency, and each keeps the service's own client:
+// the instrumentation is installed on the client the service already holds.
+//
+// gorm, redis and kafka run against in-process fakes, so the example stays
+// self-contained. mongo needs a server and is skipped unless MONGO_URI is set.
+func runDataStoreDemos(ctx context.Context) error {
+	demos := []struct {
+		name string
+		run  func(context.Context) error
+	}{
+		{"gorm", runGormDemo},
+		{"redis", runRedisDemo},
+		{"kafka", runKafkaDemo},
+		{"mongo", runMongoDemo},
+	}
+	for _, d := range demos {
+		if err := d.run(ctx); err != nil {
+			if errors.Is(err, errSkipped) {
+				slog.InfoContext(ctx, "data store demo skipped", "store", d.name)
+				continue
+			}
+			return fmt.Errorf("%s demo: %w", d.name, err)
+		}
+	}
 	return nil
 }
 

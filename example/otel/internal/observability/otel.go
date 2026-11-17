@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 
 	bsotel "github.com/LinPr/go-bootstrap/otel"
@@ -38,6 +39,15 @@ func Init(ctx context.Context) (func(context.Context) error, error) {
 	//
 	// ExporterTypeGRPC takes host:port (localhost:4317) instead. Both OTLP
 	// exporters are hard-coded insecure: an https:// URL still sends plaintext.
+	//
+	// BS_OTEL_ENDPOINT overrides all three at once, which is how the weaver
+	// conformance run points the example at its OTLP listener without a code
+	// change. Canonical OTLP variables work the same way in the real wrapper.
+	if endpoint := os.Getenv("BS_OTEL_ENDPOINT"); endpoint != "" {
+		cfg.Log.Exporter, cfg.Log.RemoteAddr = bsotel.ExporterTypeGRPC, endpoint
+		cfg.Trace.Exporter, cfg.Trace.RemoteAddr = bsotel.ExporterTypeGRPC, endpoint
+		cfg.Metric.Exporter, cfg.Metric.RemoteAddr = bsotel.ExporterTypeGRPC, endpoint
+	}
 	cfg.Log.Level = "debug" // debug, info, warn or error; anything else fails init
 
 	// Pretty logs are readable; compact spans and metrics keep the output of
