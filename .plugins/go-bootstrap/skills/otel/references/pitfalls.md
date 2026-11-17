@@ -113,3 +113,82 @@ that `go get` offers.
 `resty/custom_logger.go` is on `main` only. Generating `bsresty.NewSlogLogger()` for a
 service pinned to `@go-1.23` produces code that will not compile. Check
 `references/capability-matrix.md`.
+
+## 15. `context.Background()` inside a request breaks the trace silently
+
+The span is still created, still exported, and looks fine on its own — it just starts a
+new trace, so the request cannot be followed across hops. `slog.Info` instead of
+`slog.InfoContext` has the same effect on logs: no `trace_id` field, no error.
+
+Grep for `context.Background` and `context.TODO` in every package below `main` before
+finishing. Legitimate uses are shutdown paths only, and those should be
+`context.WithoutCancel(ctx)` plus a timeout.
+
+## 16. gorm spans need `WithContext(ctx)` per call
+
+`otelgorm` reads the context off `tx.Statement.Context`. A query issued as
+`db.First(&o, id)` without `WithContext` produces an unparented span. Adding the context
+at handle construction (`gorm.Open(..., &gorm.Config{Context: ...})` or a
+`Session(&gorm.Session{Context: ctx})` kept in a struct) is worse: every request then
+inherits one request's context, and traces attach to the wrong caller.
+
+## 17. A gorm `Session{}` or a stored handle hides the context
+
+Same failure as above from the other direction. Store the plain `*gorm.DB` and attach
+`WithContext(ctx)` at each call site.
+
+## 18. Kafka consumers need a subscription, not just hooks
+
+`PollFetches` blocking until its deadline with no spans looks like broken
+instrumentation. It is client configuration: the client needs
+`kgo.ConsumeTopics(...)` (or `ConsumePartitions`) and, for a group with no committed
+offset, `kgo.ConsumeResetOffset(...)`. The instrumented client is fine; it just has no
+partition assigned.
+
+## 19. Per-record Kafka work must use `record.Context`
+
+`PollFetches(ctx)` takes the consumer loop context. Using that context for the handler
+starts a new trace per message and loses the producer→consumer link — which is the only
+reason to instrument Kafka at all. `record.Context` carries the extracted parent.
+
+## 20. `otelmongo` is mongo-driver v1 only
+
+The v1 event API was replaced in driver v2 and the monitor does not compile against it.
+`detect.sh` reports the module path; a `/v2` suffix means stop and ask, not swap in an
+older driver.
+
+## 21. `redisotel` must track the client's version
+
+The instrumentation module carries the client's major version (`redisotel/v9`). Pin it
+to whatever `go-redis` the service already uses; picking a different release train
+mismatches the internal hook interface.
+
+## 22. `otelgorm` emits metrics even when metrics were declined
+
+It pulls in `otelsql` and registers `db.client.connections.*` instruments through the
+global meter provider. A traces-only or logs-only service must pass
+`otelgorm.WithoutMetrics()`, or it emits telemetry the user explicitly did not ask for.
+
+## 23. Fatal errors after shutdown go nowhere
+
+`shutdown()` stops the slog handler. An `slog.Error` printed after it — typically the
+"service failed" message in `main` — is dropped, so the process exits with a status and
+no output. Write that one path to `os.Stderr` with `fmt.Fprintf`, or shut down last.
+
+## 24. Weaver needs a warm registry and a real wait
+
+Two failure modes cost time:
+
+- First run clones the semantic-conventions registry from GitHub (~30–40 s). A slow
+  start is not a hang, but killing it early produces no report at all.
+- Installing weaver into `/tmp` and leaving it there loses the binary when `/tmp` is
+  cleaned. Install to `~/.local/bin`.
+- The glibc release build requires GLIBC 2.39 and fails on most workstations. Use the
+  `x86_64-unknown-linux-musl` asset.
+
+## 25. A non-zero weaver exit is not a broken tool
+
+`weaver registry live-check` exits non-zero when any finding is a `violation`. That is
+the normal outcome for a first integration. Use `--fail-on none` (or the exit-code
+handling in `scripts/weaver_check.sh`) so the report is written regardless, and treat
+exit `2` as "report produced, findings exist".

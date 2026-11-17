@@ -101,12 +101,61 @@ echo "logger=$(echo "$logger" | xargs)"
 mains=$(grep -rls '^package main' --include='*.go' . 2>/dev/null | grep -v '_test.go' | head -n 5 | tr '\n' ' ')
 echo "entrypoints=$(echo "$mains" | xargs)"
 
+# --- Third-party clients -----------------------------------------------------
+# These are the libraries with a documented recipe. Each line is
+# <library>=<version>, or "none" when the dependency is absent, so the caller
+# can tell "not used" apart from "used but uninstrumented".
+# The version always comes from the go.mod require line: a replace line means
+# local development and is reported separately.
+dep_version() { # dep_version <module-path>
+  [ -n "$gomod" ] || { echo none; return; }
+  v=$(grep -E "^[[:space:]]*$1 v[^[:space:]]*" "$gomod" 2>/dev/null \
+      | grep -v '=>' | awk '{print $2}' | head -n 1)
+  [ -n "$v" ] && echo "$v" || echo none
+}
+
+dep_imported() { # dep_imported <import-substring>
+  # --include must come before --, otherwise grep treats it as a filename and
+  # ends up matching go.mod instead of the sources.
+  grep -rqs --include='*.go' -- "$1" . 2>/dev/null
+}
+
+for entry in \
+  "gorm:gorm.io/gorm" \
+  "redis:github.com/redis/go-redis/v9" \
+  "mongo:go.mongodb.org/mongo-driver" \
+  "kafka:github.com/twmb/franz-go" \
+  "sqlx:github.com/jmoiron/sqlx" \
+  "pgx:github.com/jackc/pgx/v5" \
+  "mysql:github.com/go-sql-driver/mysql" \
+  "kafka-sarama:github.com/IBM/sarama" \
+  "amqp:github.com/rabbitmq/amqp091-go" \
+  "elastic:github.com/elastic/go-elasticsearch/v8"
+do
+  name=${entry%%:*}
+  path=${entry#*:}
+  v=$(dep_version "$path")
+  if [ "$v" != "none" ]; then
+    if dep_imported "$path"; then
+      echo "dep_$name=$v imported"
+    else
+      echo "dep_$name=$v unused"
+    fi
+  fi
+done
+
 # --- Existing instrumentation ------------------------------------------------
 inst=""
 grep -rqs 'otelhttp' --include='*.go' . && inst="$inst otelhttp"
 grep -rqs 'otelgrpc' --include='*.go' . && inst="$inst otelgrpc"
 grep -rqs 'otelgin' --include='*.go' . && inst="$inst otelgin"
 grep -rqs 'bsotel\|go-bootstrap/otel' --include='*.go' . && inst="$inst go-bootstrap"
+
+# Per-library instrumentation, so a second run shows what is already done.
+grep -rqs 'otelgorm\|otelsql' --include='*.go' . && inst="$inst otelgorm"
+grep -rqs 'redisotel' --include='*.go' . && inst="$inst redisotel"
+grep -rqs 'otelmongo' --include='*.go' . && inst="$inst otelmongo"
+grep -rqs 'kotel\|kotelkafka' --include='*.go' . && inst="$inst kotel"
 echo "instrumented=$(echo "$inst" | xargs)"
 
 echo "done=1"

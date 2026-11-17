@@ -78,6 +78,23 @@ that requires Go 1.26 and fails. Pin as shown in `versions.md`.
 the current `gin-gonic/gin`. The workspace `go.work` is `1.27.1`, so this does not
 change what toolchain builds the repository.
 
+## Third-party client instrumentation is service-supplied
+
+None of the data-store instrumentation lives in this repository; the service adds four
+independent modules. They are not affected by the branch split, but each has its own
+Go floor, so check it before adding on a 1.23 service:
+
+| Client | Package added by the service | Go floor | Notes |
+| --- | --- | --- | --- |
+| gorm | `uptrace/opentelemetry-go-extra/otelgorm` | 1.23 | also pulls `otelsql` for DB metrics |
+| go-redis v9 | `redis/go-redis/extra/redisotel/v9` | 1.23 | version must match `go-redis` |
+| franz-go | `twmb/franz-go/plugin/kotel` | 1.23 | hooks are set at client construction |
+| mongo-driver v1 | `.../mongo/otelmongo` | 1.23 | v2 driver is not supported |
+
+These are all validated together in `example/otel` on `main`. On `go-1.23`, verify each
+`go get` does not request a toolchain upgrade before adding it to the plan — the
+pattern from pitfall 13 applies to every one of them, not just `otelgin`/`otelgrpc`.
+
 ## Modules exist on both branches
 
 All six — `otel`, `http`, `grpc`, `gin`, `resty`, `task` — exist on both branches.

@@ -94,6 +94,35 @@ go get go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.63.0
 
 If `go get` fails with a toolchain-upgrade message, do not accept the upgrade. Pin.
 
+## Third-party client instrumentation
+
+These are validated in `example/otel` in this repository, on the `main` branch
+(`go 1.27.x` toolchain). The versions below are what the reference service actually
+builds and emits telemetry with — start from them, then confirm the imported API with
+`go doc <pkg>` before generating code, because every one of these packages has changed
+its option names at least once.
+
+| Client | Instrumentation package | Version | Recipe |
+| --- | --- | --- | --- |
+| `gorm.io/gorm` | `github.com/uptrace/opentelemetry-go-extra/otelgorm` | `v0.4.0` | `recipes/gorm.md` |
+| `redis/go-redis/v9` | `github.com/redis/go-redis/extra/redisotel/v9` | same version as `go-redis` | `recipes/redis.md` |
+| `twmb/franz-go` | `github.com/twmb/franz-go/plugin/kotel` | `v1.7.1` | `recipes/kafka-franz-go.md` |
+| `go.mongodb.org/mongo-driver` | `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/mongo/otelmongo` | `v0.72.0` | `recipes/mongo.md` |
+
+Two constraints that are not negotiable:
+
+- **`redisotel` is versioned with the client.** Its module path carries the major
+  version (`redisotel/v9`), so `go get .../redisotel/v9` resolves to the same release
+  train as the client. Do not hand-pick a different version: the two are released
+  together and the hook interface is internal to the pair.
+- **`otelmongo` tracks mongo-driver v1.** `go.mongodb.org/mongo-driver` v2 changed the
+  event API, and the v1 monitor does not compile against it. If `detect.sh` reports a
+  v2 module path, stop and ask the user; there is no drop-in replacement in this skill.
+
+`otelgorm` pulls in `otelsql` and, through it, `db.client.connections.*` metrics. A
+service that opted out of metrics in Phase 2 must add `otelgorm.WithoutMetrics()`, or
+it will emit metrics it never agreed to.
+
 ## Upgrading later
 
 Nothing upgrades automatically. To move a service to a newer ref:

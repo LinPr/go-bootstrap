@@ -1,0 +1,73 @@
+# <service> — OpenTelemetry integration report
+
+Fill in the sections the generator cannot know. The parts produced by
+`scripts/conformance_report.py` go under "Conformance findings"; everything above it
+is what a reviewer needs in order to trust those findings.
+
+## Scope
+
+| Item | Value |
+| --- | --- |
+| Service / module | |
+| Go version built and validated on | |
+| Signals enabled | logs / traces / metrics (delete the ones declined) |
+| Signals declined by the user | |
+| Exporter per signal | |
+| Conformance checked on | `<date>`, weaver `<version>` |
+
+State which signals were declined **before** the findings. Otherwise a metrics-free
+service looks like a service with 76 missing metrics.
+
+## Modules added
+
+| Module | Version | Why |
+| --- | --- | --- |
+| `github.com/LinPr/go-bootstrap/otel` | | init, shutdown, logger bridge |
+| `github.com/LinPr/go-bootstrap/http` | | server/client middleware |
+| | | |
+
+Pseudo-versions, not branch names — `@main` is not reproducible.
+
+## Third-party clients
+
+Copy the rows from `scripts/detect.sh`; a client with no row looks like an oversight.
+
+| Client | Version | Instrumented | By | Notes |
+| --- | --- | --- | --- | --- |
+| gorm | | yes / no | this skill / team code / — | |
+| go-redis | | | | |
+| franz-go | | | | |
+| mongo-driver | | | | |
+
+## Context propagation
+
+- Functions that gained a `ctx` first parameter:
+- `context.Background()` / `context.TODO()` call sites removed:
+- Remaining ones, and why each is a shutdown path:
+
+## Conformance findings
+
+Paste the generated report here, or link it:
+`otel-report/otel-conformance-report.md`.
+
+Then triage every group. The script cannot decide this part.
+
+| Finding | Level | Count | Decision | Owner |
+| --- | --- | --- | --- | --- |
+| | violation | | fix now / defer / intentional | |
+| | violation | | | |
+
+"Intentional" is a legitimate answer when the team has agreed on a name the registry
+does not know — write down the reason so the next person does not reopen it.
+
+## Next phase
+
+What is left, in priority order, and what the user has to decide:
+
+1.
+2.
+3.
+
+Findings that are deferred are the deliverable of this phase, not a failure of it. A
+first integration usually lands with violations; the report exists so that the second
+pass has a list instead of a guess.
