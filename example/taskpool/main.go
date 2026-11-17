@@ -1,5 +1,5 @@
-// Command taskpool is the expected end state of the /go-bootstrap:taskpool
-// skill: bounded parallel fan-out with results returned in submission order.
+// Command taskpool demonstrates the go-bootstrap task pool: bounded parallel
+// fan-out where each result is reported through its own handle.
 //
 // Run it from the example module:
 //
@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -22,7 +23,6 @@ import (
 type fetchResult struct {
 	ID    int
 	Value string
-	Err   error
 }
 
 func main() {
@@ -30,26 +30,28 @@ func main() {
 
 	fanOut()
 	withCancellation()
+	withGroup()
 }
 
-// fanOut shows the normal shape: submit every task, call Run once, and read
-// the results by submission index. Workers cap the concurrency; the pool does
-// not start any goroutine until Run is called.
+// fanOut shows the normal shape: one handle per task, waited on for the result.
+// The pool caps the concurrency and keeps the peak under that cap.
 func fanOut() {
 	const (
 		workers = 3
 		tasks   = 8
 	)
 
-	var inFlight atomic.Int32
-	var peak atomic.Int32
+	var inFlight, peak atomic.Int64
 
-	pool := task.NewTaskPool[fetchResult](workers)
+	pool := task.NewResultPool[fetchResult](workers)
+	defer pool.StopAndWait()
 
+	handles := make([]task.ResultTask[fetchResult], 0, tasks)
 	for i := range tasks {
-		pool.Submit(func(ctx context.Context) fetchResult {
+		handles = append(handles, pool.Submit(func() fetchResult {
 			current := inFlight.Add(1)
 			defer inFlight.Add(-1)
+
 			for {
 				observed := peak.Load()
 				if current <= observed || peak.CompareAndSwap(observed, current) {
@@ -57,65 +59,97 @@ func fanOut() {
 				}
 			}
 
-			// Stand-in for an HTTP, gRPC or database call. The context is the
-			// one passed to Run, so cancellation reaches every task.
-			select {
-			case <-time.After(time.Duration(20+i*5) * time.Millisecond):
-				return fetchResult{ID: i, Value: fmt.Sprintf("result-%d", i)}
-			case <-ctx.Done():
-				return fetchResult{ID: i, Err: ctx.Err()}
-			}
-		})
+			// Stand-in for an HTTP, gRPC or database call.
+			time.Sleep(time.Duration(20+i*5) * time.Millisecond)
+
+			return fetchResult{ID: i, Value: fmt.Sprintf("result-%d", i)}
+		}))
 	}
 
-	results := pool.Run(context.Background())
+	for _, handle := range handles {
+		result, err := handle.Wait()
+		if err != nil {
+			slog.Error("task failed", "err", err)
+			os.Exit(1)
+		}
+
+		slog.Info("task result", "id", result.ID, "value", result.Value)
+	}
 
 	slog.Info("fan-out finished",
 		"workers", workers,
-		"tasks", len(results),
+		"submitted", tasks,
 		"peak_concurrency", peak.Load(),
 	)
-	for _, r := range results {
-		slog.Info("task result", "id", r.ID, "value", r.Value, "err", r.Err)
-	}
+
 	if got := peak.Load(); got > workers {
 		slog.Error("pool exceeded its worker limit", "peak", got, "workers", workers)
 		os.Exit(1)
 	}
 }
 
-// withCancellation shows what a canceled Run returns: results keeps its length,
-// and every task the workers did not reach stays at T's zero value. The caller
-// must check ctx.Err() and/or the zero values; Run does not report an error.
+// withCancellation shows what a canceled pool does: queued tasks are skipped
+// instead of executed, and their handles report ErrContextCanceled.
 func withCancellation() {
-	pool := task.NewTaskPool[string](2)
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
 
+	pool := task.NewResultPool[string](2, task.WithContext(ctx))
+	defer pool.StopAndWait()
+
+	handles := make([]task.ResultTask[string], 0, 6)
 	for i := range 6 {
-		pool.Submit(func(ctx context.Context) string {
+		handles = append(handles, pool.Submit(func() string {
 			select {
 			case <-time.After(100 * time.Millisecond):
 				return fmt.Sprintf("done-%d", i)
 			case <-ctx.Done():
 				return ""
 			}
-		})
+		}))
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
-
-	results := pool.Run(ctx)
-
-	completed := 0
-	for _, r := range results {
-		if r != "" {
+	var completed, canceled int
+	for _, handle := range handles {
+		value, err := handle.Wait()
+		switch {
+		case errors.Is(err, task.ErrContextCanceled), errors.Is(err, context.DeadlineExceeded):
+			canceled++
+		case err != nil:
+			slog.Error("task failed", "err", err)
+		case value != "":
 			completed++
 		}
 	}
 
 	slog.Info("run with timeout",
 		"ctx_err", ctx.Err(),
+		"submitted", len(handles),
 		"completed", completed,
-		"zero_values", len(results)-completed,
+		"canceled", canceled,
 	)
+}
+
+// withGroup shows the group API: results come back in submission order, and the
+// first failure stops the tasks that have not started yet.
+func withGroup() {
+	pool := task.NewResultPool[int](4)
+	defer pool.StopAndWait()
+
+	group := pool.NewGroup()
+	for i := range 5 {
+		group.Submit(func() int {
+			time.Sleep(time.Duration(5*(5-i)) * time.Millisecond)
+
+			return i * i
+		})
+	}
+
+	values, err := group.Wait()
+	if err != nil {
+		slog.Error("group failed", "err", err)
+		return
+	}
+
+	slog.Info("group finished", "results", values)
 }
