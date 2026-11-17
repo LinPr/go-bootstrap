@@ -12,6 +12,7 @@ Subpackages:
 | `otel/propagation` | span context / baggage from headers |
 | `otel/handler/slogbaggage` | baggage as slog attributes |
 | `otel/handler/slogcallerdepth` | caller depth for bridge layers |
+| `otel/handler/slogcallerstack` | stack trace attribute above a level |
 | `otel/handler/slogjson` | JSON-encode composite slog attribute values |
 | `otel/processor/severity` | severity floor log processor, `ParseLogLevel` |
 | `otel/zapsugar` | context-aware `zap.SugaredLogger` |
@@ -202,13 +203,25 @@ initialization and can wrap any handler:
 import (
 	bslogjson "github.com/LinPr/go-bootstrap/otel/handler/slogjson"
 	bslogdepth "github.com/LinPr/go-bootstrap/otel/handler/slogcallerdepth"
+	bslogstack "github.com/LinPr/go-bootstrap/otel/handler/slogcallerstack"
 )
 
 var h slog.Handler = slog.NewJSONHandler(os.Stdout, nil)
-h = bslogjson.NewjsonHandler(h, true)  // JSON-encode composite attribute values
-h = bslogdepth.NewCallerDepthHandler(h, 0) // fix caller PC across bridge layers
+h = bslogjson.NewjsonHandler(h, true)       // JSON-encode composite attribute values
+h = bslogdepth.NewCallerDepthHandler(h, 0)  // fix caller PC across bridge layers
+h = bslogstack.NewCallerStackHandler(h, slog.LevelError) // stack trace on error+
+// pass nil instead of slog.LevelError to never attach stack traces
 slog.SetDefault(slog.New(h))
 ```
+
+Order does not matter between these wrappers, and it also does not matter what
+else is in the chain: `slogcallerdepth` and `slogcallerstack` both locate the
+caller from the record's PC, which `log/slog` captured at the call site, instead
+of skipping handler frames by type name. The reported caller and the top of the
+trace therefore land on the call site in any composition, including chains that
+include middleware written outside this module. The trace is emitted in zap's
+shape (`func` then a tab-indented `file:line`), without the
+`goroutine N [running]:` banner.
 
 ### Severity processor
 
@@ -302,6 +315,7 @@ exporter, err := filelog.New(
 | `severity.NewSeverityProcessor(log.Processor, otellog.Severity)` | Severity floor processor |
 | `slogjson.NewjsonHandler(slog.Handler, bool)` | JSON-encode composite attribute values |
 | `slogcallerdepth.NewCallerDepthHandler(slog.Handler, int)` | Correct caller PC across bridge layers |
+| `slogcallerstack.NewCallerStackHandler(slog.Handler, slog.Leveler)` | Add a `stack` attribute at or above a level |
 
 ## Testing
 

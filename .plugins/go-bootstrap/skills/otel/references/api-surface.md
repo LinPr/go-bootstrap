@@ -8,6 +8,7 @@ go doc github.com/LinPr/go-bootstrap/otel
 go doc github.com/LinPr/go-bootstrap/otel/filelog
 go doc github.com/LinPr/go-bootstrap/otel/handler/slogbaggage
 go doc github.com/LinPr/go-bootstrap/otel/handler/slogcallerdepth
+go doc github.com/LinPr/go-bootstrap/otel/handler/slogcallerstack
 go doc github.com/LinPr/go-bootstrap/otel/handler/slogjson
 go doc github.com/LinPr/go-bootstrap/otel/processor/severity
 go doc github.com/LinPr/go-bootstrap/otel/kv
@@ -163,6 +164,22 @@ func NewBaggageHandler(handler slog.Handler, opts ...Option) slog.Handler
 ```go
 func NewCallerDepthHandler(handler slog.Handler, skip int) *callDepthHandler
 ```
+
+## `otel/handler/slogcallerstack`
+
+```go
+func NewCallerStackHandler(handler slog.Handler, level slog.Leveler) *callerStackHandler
+```
+
+`level` behaves like `zap.AddStacktrace`: records at or above it get a `stack`
+attribute. `nil` disables stack traces entirely.
+
+Both handlers locate the caller from `slog.Record.PC`, the frame `log/slog`
+recorded at the call site, instead of skipping handler frames by type name. The
+trace therefore starts at the call site and the reported caller is correct in any
+composition — including chains that contain handlers written outside this module,
+whose type names cannot be known in advance. `skip` in `NewCallerDepthHandler` is
+a fallback used only when the record carries no usable PC.
 
 ## `otel/handler/slogjson`
 

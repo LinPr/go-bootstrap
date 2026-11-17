@@ -12,6 +12,7 @@ integration for a service on Go 1.23–1.25.
 | baggage-as-slog-attributes handler | `otel/handler/slogbaggage` | `otel/slogbaggage` |
 | severity floor processor | `otel/processor/severity` | `otel/severity_processor.go` |
 | `otel/handler/slogcallerdepth` (caller PC fix) | yes | **no** |
+| `otel/handler/slogcallerstack` (`stack` attr above a level) | yes | **no** |
 | `otel/handler/slogjson` (JSON composite attrs) | yes | **no** |
 | `otel/zapsugar` | yes | yes |
 | `http`: `Chain`, `OtelMiddleware`, `NewHttpClient`, `WithOtelHttpTransport` | yes | yes |
