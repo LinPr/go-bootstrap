@@ -1,7 +1,7 @@
 # Capability matrix by branch
 
 Verified by comparing the two branches file by file. Check this before planning any
-integration for a service on Go 1.23–1.25.
+integration for a service on Go 1.23–1.26.9.
 
 | Capability | `main` | `go-1.23` |
 | --- | --- | --- |

@@ -7,6 +7,7 @@ package observability
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	bsotel "github.com/LinPr/go-bootstrap/otel"
@@ -39,6 +40,14 @@ type Config struct {
 
 	// EnableRuntimeMetrics exports Go runtime metrics.
 	EnableRuntimeMetrics bool
+
+	// Signals selects what this service emits. Set them from the answers in
+	// Phase 2: a service that only wants logs disables the other two on
+	// purpose, so the report can say they were out of scope instead of
+	// treating every missing span and metric as a defect.
+	EnableLogs    bool
+	EnableTraces  bool
+	EnableMetrics bool
 }
 
 // Init installs the OpenTelemetry providers and the global logger bridge.
@@ -53,6 +62,12 @@ func Init(ctx context.Context, cfg Config) (func(context.Context) error, error) 
 			bsotel.AttributekeyValue{Key: "deployment.environment", Value: cfg.Environment},
 		)
 	}
+
+	// bool fields are assigned directly, so this is what actually turns a
+	// signal off; leaving them at the default (false) would disable all three.
+	otelCfg.Log.Enable = cfg.EnableLogs
+	otelCfg.Trace.Enable = cfg.EnableTraces
+	otelCfg.Metric.Enable = cfg.EnableMetrics
 
 	otelCfg.Log.Exporter = bsotel.ExporterTypeStdout
 	otelCfg.Log.Logger = bsotel.LoggerTypeSlog // change to LoggerTypeZap if the service uses zap
@@ -90,8 +105,15 @@ func Init(ctx context.Context, cfg Config) (func(context.Context) error, error) 
 
 // Shutdown flushes and stops the providers. Pass a context with a deadline:
 // batched exports need time to reach the collector.
+//
+// Report a failure before the pipeline is torn down. Once it has stopped, the
+// slog handler writes nowhere, so an error printed afterwards is lost.
 func Shutdown(ctx context.Context) error {
 	flushCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return bsotel.ShutdownOtelProvider(flushCtx)
+	if err := bsotel.ShutdownOtelProvider(flushCtx); err != nil {
+		fmt.Fprintf(os.Stderr, "otel shutdown: %v\n", err)
+		return err
+	}
+	return nil
 }

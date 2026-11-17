@@ -77,10 +77,13 @@ values end up in your trace backend, with its retention policy.
 
 ## Metrics
 
-`otelgorm` records `db.client.connections.*` style metrics through `otelsql`,
-which is a dependency, and it honours the global meter provider that
-`NewOtelProviders` installed. `WithoutMetrics()` turns that off for a service
-that only agreed to traces.
+`otelgorm` pulls in `otelsql` and, through it, the SQL connection-pool metrics. Their
+actual names are `go.sql.connections_open`, `go.sql.connections_in_use`,
+`go.sql.connections_idle`, `go.sql.connections_max_open` and the `_wait_*` variants
+— **not** the `db.client.connections.*` names the stable database conventions use,
+so a conformance check reports them as custom metrics. They are recorded through the
+global meter provider that `NewOtelProviders` installed. `WithoutMetrics()` turns
+them off for a service that only agreed to traces.
 
 ## Verification
 

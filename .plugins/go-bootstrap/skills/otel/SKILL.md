@@ -128,7 +128,7 @@ It prints `key=value` lines. Read:
 - `go_version` — the `go` directive, the authority on the toolchain
 - `framework`, `logger`, `otel_existing`, `entrypoints`
 - `dep_<library>=<version> imported|unused` for each third-party client it knows
-  (`gorm`, `redis`, `mongo`, `kafka`, `sqlx`, `pgx`, `mysql`, `kafka-sarama`,
+  (`gorm`, `redis`, `mongo`, `mongo2`, `kafka`, `sqlx`, `pgx`, `mysql`, `kafka-sarama`,
   `amqp`, `elastic`)
 - `instrumented` — what is already wired, so a second run is incremental
 
@@ -153,6 +153,7 @@ The recipes and the libraries they cover, so the table can be filled in exactly:
 | `dep_redis` | `redis/go-redis/v9` | `recipes/redis.md` |
 | `dep_kafka` | `twmb/franz-go` | `recipes/kafka-franz-go.md` |
 | `dep_mongo` | `go.mongodb.org/mongo-driver` v1 | `recipes/mongo.md` |
+| `dep_mongo2` | `go.mongodb.org/mongo-driver/v2` | **none — the v1 monitor does not compile; ask the user** |
 | `dep_sqlx`, `dep_pgx`, `dep_mysql`, `dep_kafka-sarama`, `dep_amqp`, `dep_elastic` | — | **none — ask the user** |
 
 ## Phase 1 — Pick a ref and resolve it
@@ -162,7 +163,7 @@ Read `references/versions.md`. In short:
 | service `go` directive | ref |
 | --- | --- |
 | `>= 1.26.10` | `@main` |
-| `1.23` – `1.25` | `@go-1.23` |
+| `1.23` – `1.26.9` | `@go-1.23` |
 | `< 1.23` | unsupported — recommend upgrading the `go` directive |
 
 Resolve before editing `go.mod`, so nothing changes if the module does not fit:
@@ -303,9 +304,13 @@ Only after Phase 5 is green:
   with `promhttp.Handler()` or tell the user they can ignore it.
 - The canonical OTLP environment variables (`OTEL_EXPORTER_OTLP_ENDPOINT`,
   `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_INSECURE`) are what a platform
-  team will set. Honour them if the service has its own settings layer; the wrapper
-  in this repository reads `BS_OTEL_ENDPOINT` as an override, which is enough for
-  Phase 8 but is not the contract to give the user.
+  team will set. **The modules do not read them**: `NewOtelProviders` takes explicit
+  `RemoteAddr`/`Headers` fields, so honour these variables in the service's own
+  settings layer if the platform team expects them. The template here has no env
+  handling either — the `example/otel` reference service adds a `BS_OTEL_ENDPOINT`
+  override only so `scripts/weaver_check.sh` can point it at its OTLP listener.
+  Copying that override into a real service is fine; claiming the variables work
+  without wiring them is not.
 
 Gate: telemetry shows up in the collector, and `/metrics` responds if exposed.
 
@@ -336,12 +341,17 @@ have and fails with `GLIBC_2.39 not found`.
 
 ```bash
 VERSION=0.28.0
-curl -fsSL -o /tmp/weaver.tar.gz \
-  "https://github.com/open-telemetry/weaver/releases/download/v${VERSION}/weaver-x86_64-unknown-linux-musl.tar.gz"
-tar -xzf /tmp/weaver.tar.gz -C /tmp
-mkdir -p ~/.local/bin && install -m 0755 /tmp/weaver ~/.local/bin/weaver
+curl -fsSL -o /tmp/weaver.tar.xz \
+  "https://github.com/open-telemetry/weaver/releases/download/v${VERSION}/weaver-x86_64-unknown-linux-musl.tar.xz"
+tar -xJf /tmp/weaver.tar.xz -C /tmp
+mkdir -p ~/.local/bin
+install -m 0755 "/tmp/weaver-x86_64-unknown-linux-musl/weaver" ~/.local/bin/weaver
 weaver --version
 ```
+
+The archive is `.tar.xz`, not `.tar.gz`, and it unpacks into a directory named after
+the target triple, so the binary is not at `/tmp/weaver`. Verified against the v0.28.0
+release assets.
 
 Do not install into `/tmp` and leave it there: `/tmp` is cleaned and the binary
 disappears mid-run.
@@ -355,14 +365,19 @@ run the service against it, stop, convert to Markdown:
 bash scripts/weaver_check.sh -c '<command that starts the service>' -o ./otel-report
 ```
 
-It sets `BS_OTEL_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
-`OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and `OTEL_EXPORTER_OTLP_INSECURE=true` for the
-service, so any of those conventions works. Pass `-d` to change the inactivity
-timeout.
+It exports `BS_OTEL_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and `OTEL_EXPORTER_OTLP_INSECURE=true` to the
+service. The service has to read at least one of them — `example/otel` reads
+`BS_OTEL_ENDPOINT`; a generated wrapper that reads none will export to stdout and the
+harness will (correctly) report that it measured nothing. Pass `-d` to change the
+inactivity timeout, `-p` to move the OTLP port (the admin port follows at `-p + 3`).
 
-Exit status: `0` report produced, `1` the harness failed, `2` violations found and the
-report still exists. Treat `2` as data, not as failure — a service that is not yet
-conformant still gets a report.
+Exit status: `0` report produced, `1` the harness failed **or the service exited
+non-zero or emitted no telemetry**, `2` violations found and the report still exists.
+Treat `2` as data, not as failure — a service that is not yet conformant still gets a
+report. Treat `1` as "the measurement did not happen": weaver renders zero telemetry
+as "No findings", which is why the script checks the entity count before trusting the
+report.
 
 If the script cannot be used (the service needs a database, several processes, or a
 container), run the pieces by hand:
@@ -382,8 +397,15 @@ Notes that cost time if rediscovered:
   start is not a hang.
 - `weaver` exits non-zero when any finding is a `violation`; `--fail-on none` makes it
   report-only. The script handles this so the report is always written.
-- The raw `live_check.json` is large (hundreds of KB). Keep it next to the Markdown
-  report so the findings can be re-grouped later.
+- The raw `live_check.json` is large (hundreds of KB — 849 KB for the example service).
+  Keep it next to the Markdown report so the findings can be re-grouped later.
+- Most advisories hang off a metric's `data_points`, not off the entity. Any tool that
+  walks the JSON has to descend into `data_points[].attributes` too, or it silently
+  reports a fraction of the findings. `scripts/conformance_report.py` does this and its
+  group totals match `statistics.total_advisories`.
+- A metric the registry does not know is reported as `missing_metric` ("Metric does not
+  exist in the registry"), not as "missing required metric". Custom metrics hit this by
+  design; they are not defects.
 
 ### Write the report
 
@@ -434,7 +456,7 @@ Report:
 | --- | --- |
 | `references/versions.md` | choosing a ref, or the Go version check failed |
 | `references/config.md` | choosing exporter/logger/rotate values, or a config field is unclear |
-| `references/capability-matrix.md` | the service is on Go 1.23–1.25 |
+| `references/capability-matrix.md` | the service is on Go 1.23–1.26.9 |
 | `references/pitfalls.md` | before finishing; these are failure modes seen in practice |
 | `references/api-surface.md` | offline fallback when `go doc` is unavailable |
 | `templates/otel_bootstrap.go.tmpl` | Phase 3 |

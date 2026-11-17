@@ -28,11 +28,11 @@ service uses logrus or logr, refuse the shortcut and say why.
 Tags lag the branch. Resolve a branch ref and pin the pseudo-version. See
 `versions.md`.
 
-## 4. Picking `@main` for a pre-1.26 service
+## 4. Picking `@main` for a pre-1.26.10 service
 
 Either the build fails with `requires go >= 1.26.10`, or with `GOTOOLCHAIN=auto` Go
 downloads a newer toolchain and rewrites the service's `go` directive. Use `@go-1.23`
-for 1.23–1.25 instead.
+for 1.23–1.26.9 instead.
 
 ## 5. TLS is off on every OTLP exporter
 
@@ -103,7 +103,7 @@ service, report the gap instead of moving the service forward.
 ## 13. Upstream instrumentation versions also need pinning
 
 `otelgin`, `otelgrpc` and `otelhttp` are not part of this repository. Their current
-releases require Go 1.26, so on a 1.23–1.25 service a bare `go get` fails with
+releases require Go 1.26, so on a 1.23–1.26.9 service a bare `go get` fails with
 `requires go >= 1.26.0`. Pin them to the versions this repository tests against
 (v0.63.0 for `@go-1.23`, v0.72.0 for `@main`). Do not accept the toolchain upgrade
 that `go get` offers.

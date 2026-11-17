@@ -77,13 +77,21 @@ fi
 # --- Frameworks and logging --------------------------------------------------
 has_dep() { grep -q -- "$1" "$2" 2>/dev/null; }
 
+# --- Frameworks and logging --------------------------------------------------
+# Frameworks are detected from real imports, not from go.mod: gin and grpc are
+# extremely common indirect dependencies, and go.mod alone would report a gin
+# service to every caller that merely pulls gin in transitively.
+detect_import() { # detect_import <import-substring>
+  grep -rqs --include='*.go' -- "\"$1\"" . 2>/dev/null
+}
+
 framework=""
-[ -n "$gomod" ] && has_dep 'gin-gonic/gin' "$gomod" && framework="$framework gin"
-[ -n "$gomod" ] && has_dep 'google.golang.org/grpc' "$gomod" && framework="$framework grpc"
-[ -n "$gomod" ] && has_dep 'labstack/echo' "$gomod" && framework="$framework echo"
-[ -n "$gomod" ] && has_dep 'gofiber/fiber' "$gomod" && framework="$framework fiber"
-[ -n "$gomod" ] && has_dep 'go-chi/chi' "$gomod" && framework="$framework chi"
-if [ -z "$framework" ] && [ -n "$gomod" ] && grep -rqs '"net/http"' --include='*.go' .; then
+detect_import 'github.com/gin-gonic/gin' && framework="$framework gin"
+detect_import 'google.golang.org/grpc' && framework="$framework grpc"
+detect_import 'github.com/labstack/echo' && framework="$framework echo"
+detect_import 'github.com/gofiber/fiber' && framework="$framework fiber"
+detect_import 'github.com/go-chi/chi' && framework="$framework chi"
+if [ -z "$framework" ] && detect_import 'net/http'; then
   framework="net/http"
 fi
 echo "framework=$(echo "$framework" | xargs)"
@@ -124,6 +132,7 @@ for entry in \
   "gorm:gorm.io/gorm" \
   "redis:github.com/redis/go-redis/v9" \
   "mongo:go.mongodb.org/mongo-driver" \
+  "mongo2:go.mongodb.org/mongo-driver/v2" \
   "kafka:github.com/twmb/franz-go" \
   "sqlx:github.com/jmoiron/sqlx" \
   "pgx:github.com/jackc/pgx/v5" \

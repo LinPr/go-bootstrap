@@ -70,8 +70,9 @@ services that already migrated their dashboards to the stable names.
 
 ## Verification
 
-One command should produce a span whose parent is the caller's span and whose
-name is the command (`GET`, `INCR`). If the span has no parent, the call site
+One command should produce a span whose parent is the caller's span and whose name
+is the lowercased command (`get`, `incr`, `ping`) — the hook passes
+`cmd.FullName()`, not the Go method name. If the span has no parent, the call site
 passed a context that did not come from the request.
 
 Note: this recipe covers go-redis v9 only. `redigo` and `rueidis` need different

@@ -27,7 +27,9 @@ LEVEL_LABEL = {
 ADVICE_TITLE = {
     "required_attribute_not_present": "Required attributes missing",
     "missing_attribute": "Recommended attributes missing",
-    "missing_metric": "Required metrics not emitted",
+    # Not "required metrics missing": weaver raises this whenever an emitted
+    # metric is absent from the registry, which for a custom metric is expected.
+    "missing_metric": "Metric not found in the registry",
     "missing_namespace": "Attribute names are not namespaced",
     "not_stable": "Uses non-stable semantic conventions",
     "deprecated": "Uses deprecated attributes or names",
@@ -54,15 +56,29 @@ def iter_entities(samples):
                 yield kind, name, entity
 
 
+def _advice_of(payload):
+    return (payload.get("live_check_result") or {}).get("all_advice") or []
+
+
 def iter_advisories(entity):
-    """Yield advisories attached both to the entity and to its attributes."""
-    result = entity.get("live_check_result") or {}
-    for advice in result.get("all_advice") or []:
-        yield advice
+    """Yield every advisory attached to an entity, at any nesting depth.
+
+    Weaver attaches findings to the entity itself, to its attributes, and — for
+    metrics — to each data point, each data point's attributes and each exemplar.
+    Walking only the first two levels drops more than half of the advisories in
+    a metric-heavy service (measured: 340 of 820 on this repository's example),
+    while the summary keeps printing weaver's full count, so the report
+    contradicts itself. Walk every level.
+    """
+    yield from _advice_of(entity)
     for attr in entity.get("attributes") or []:
-        inner = attr.get("live_check_result") or {}
-        for advice in inner.get("all_advice") or []:
-            yield advice
+        yield from _advice_of(attr)
+    for point in entity.get("data_points") or []:
+        yield from _advice_of(point)
+        for attr in point.get("attributes") or []:
+            yield from _advice_of(attr)
+        for exemplar in point.get("exemplars") or []:
+            yield from _advice_of(exemplar)
 
 
 def short_context(advice, entity_name):

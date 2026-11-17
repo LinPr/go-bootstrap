@@ -11,7 +11,7 @@
 #   -d SEC    inactivity timeout for weaver (default 30)
 #   -o DIR    output directory (default ./otel-report)
 #   -r REG    registry reference (default: upstream semantic conventions)
-#   -k        keep the raw JSON (it is always kept; -k is accepted for symmetry)
+#   -p PORT   OTLP gRPC port (default 14317; admin port is PORT+3)
 #
 # Exit status:
 #   0  the report was produced (findings or not)
@@ -28,7 +28,9 @@ INACTIVITY=30
 OUTDIR="./otel-report"
 REGISTRY=""
 OTLP_PORT=14317
-ADMIN_PORT=14320
+# The admin port must not collide with the OTLP port. Keeping it derived means
+# -p alone is enough to move both, and two concurrent runs stay independent.
+ADMIN_PORT=$((OTLP_PORT + 3))
 
 while getopts "c:d:o:r:p:" opt; do
   case "$opt" in
@@ -48,13 +50,15 @@ if ! command -v weaver >/dev/null 2>&1; then
 error=weaver not found
 
 Install it with the musl static build (the glibc build needs a newer libc
-than most workstations have):
+than most workstations have). The release ships .tar.xz, and the archive
+unpacks into a directory, so the binary is not at /tmp/weaver:
 
   VERSION=0.28.0
-  curl -fsSL -o /tmp/weaver.tar.gz \
-    "https://github.com/open-telemetry/weaver/releases/download/v${VERSION}/weaver-x86_64-unknown-linux-musl.tar.gz"
-  tar -xzf /tmp/weaver.tar.gz -C /tmp
-  mkdir -p ~/.local/bin && install -m 0755 /tmp/weaver ~/.local/bin/weaver
+  curl -fsSL -o /tmp/weaver.tar.xz \
+    "https://github.com/open-telemetry/weaver/releases/download/v${VERSION}/weaver-x86_64-unknown-linux-musl.tar.xz"
+  tar -xJf /tmp/weaver.tar.xz -C /tmp
+  mkdir -p ~/.local/bin
+  install -m 0755 "/tmp/weaver-x86_64-unknown-linux-musl/weaver" ~/.local/bin/weaver
   weaver --version
 EOF
   exit 1
@@ -111,6 +115,18 @@ OTEL_EXPORTER_OTLP_INSECURE=true \
 svc_status=$?
 echo "step=service_finished status=$svc_status"
 
+# A service that failed to start still leaves weaver with zero telemetry, which
+# renders as "No findings" and exits 0. That is the worst possible answer: it
+# says a broken integration is conformant. Surface the failure instead.
+if [ "$svc_status" -ne 0 ]; then
+  echo "error=the service exited with status $svc_status before the report was taken"
+  echo "hint=run the command outside the harness to see why, then re-run the check"
+  curl -fsS -X POST "http://127.0.0.1:$ADMIN_PORT/stop" >/dev/null 2>&1 || true
+  kill "$WEAVER_PID" 2>/dev/null
+  wait "$WEAVER_PID" 2>/dev/null
+  exit 1
+fi
+
 # Ask weaver for its report and stop it, rather than waiting out the inactivity
 # timeout: that keeps the command usable in a test run.
 echo "step=stopping_weaver"
@@ -135,6 +151,26 @@ python3 "$RECIPE_DIR/conformance_report.py" "$JSON" -o "$OUTDIR/otel-conformance
   || { echo "error=report generation failed"; exit 1; }
 
 echo "report=$OUTDIR/otel-conformance-report.md"
+
+# Zero entities means the check measured nothing, and weaver renders that as
+# "No findings" — indistinguishable from a conformant service. Treat it as a
+# harness failure: the usual causes are a service that never exported, a wrong
+# endpoint, or a process that exited before its batch was flushed.
+entities=$(python3 - "$JSON" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print(0); raise SystemExit
+print((d.get("statistics") or {}).get("total_entities", 0))
+PY
+)
+if [ "${entities:-0}" -eq 0 ]; then
+  echo "error=weaver received no telemetry, so nothing was measured"
+  echo "hint=check that the service exports to 127.0.0.1:$OTLP_PORT and flushes before exit"
+  exit 1
+fi
+echo "entities=$entities"
 
 violations=$(python3 - "$JSON" <<'PY'
 import json, sys

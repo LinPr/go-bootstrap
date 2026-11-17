@@ -16,7 +16,7 @@ this repository. The `gin` module exists on the branch and is importable.
 | Service `go` directive | Ref | Why |
 | --- | --- | --- |
 | `>= 1.26.10` | `@main` | matches the module's own requirement |
-| `1.23` – `1.25` | `@go-1.23` | module requires `go 1.23.0`, so any newer toolchain builds it |
+| `1.23` – `1.26.9` | `@go-1.23` | module requires `go 1.23.0`, so any newer toolchain builds it |
 | `< 1.23` | none | stop; do not attempt a workaround |
 
 ## Why not `@latest`

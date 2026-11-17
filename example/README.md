@@ -27,6 +27,10 @@ go run github.com/LinPr/go-bootstrap/example/taskpool
 | `otel/http.go` | Phase 5: `NewHttpServerOtelHandler` + a client with the OTel transport |
 | `otel/grpc.go` | Phase 5: `otelgrpc` spans plus `bsgrpc` baggage, logging and payload metrics |
 | `otel/metrics.go` | application instruments created after the meter provider is installed |
+| `otel/store.go` | Phase 5b: `otelgorm` on a gorm handle, sqlite in memory |
+| `otel/redis.go` | Phase 5b: `redisotel` hooks on a go-redis v9 client, miniredis in process |
+| `otel/kafka.go` | Phase 5b: `kotel` hooks on a franz-go client, kfake in process |
+| `otel/mongo.go` | Phase 5b: `otelmongo` command monitor; skipped unless `MONGO_URI` is set |
 
 The flow is one trace across both protocols:
 
@@ -37,6 +41,12 @@ main (demo-root span)
                                  └─ gRPC client span ──► gRPC server span
                                                             └─ health.Check
 ```
+
+Phase 5b then adds one trace per data store, each on the client the service
+already owns: gorm (`gorm.*`), redis (`get`, `incr`, `ping`), Kafka
+(`<topic> publish`, `<topic> receive`) and, when `MONGO_URI` is set, mongo
+(`orders.insert`). gorm, redis and Kafka run against in-process fakes, so
+`go run ./otel` needs no Docker; mongo is the one store that needs a server.
 
 The HTTP handler forwards `x-request-id` and `x-tenant-id` as gRPC metadata;
 `UnaryServerBaggageInterceptor` promotes them to baggage, and the wrapped slog
@@ -53,6 +63,17 @@ Things the skill tells you not to do, and this example does not:
 To send to a collector instead of stdout, edit the commented block in
 `otel/internal/observability/otel.go` and point the three exporters at your
 Collector. Both OTLP exporters are insecure; terminate TLS in the Collector.
+`BS_OTEL_ENDPOINT` switches all three signals to gRPC at once, which is how the
+skill's `scripts/weaver_check.sh` runs its conformance check:
+
+```bash
+PATH="$HOME/.local/bin:$PATH" \
+  bash .plugins/go-bootstrap/skills/otel/scripts/weaver_check.sh \
+  -c 'env -u GOROOT -u GOTOOLCHAIN /usr/local/go/bin/go run ./otel' -o /tmp/otel-report
+```
+
+Exit code `2` means weaver found violations and the report exists — that is the
+normal first result, not a failure.
 
 The metrics provider always registers a Prometheus reader in addition to the
 configured exporter. This example does not expose `/metrics`; a real service
