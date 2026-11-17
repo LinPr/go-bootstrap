@@ -1,99 +1,107 @@
 # Examples
 
 Runnable end states for the two skills in `.plugins/go-bootstrap`. This module
-targets the `main` branch's toolchain: go 1.26.10 modules under `go.work` 1.27.1,
-and `otelgrpc` v0.72.0. On `go-1.23`, use v0.63.0 for the contrib
-instrumentation; see the version table in the skill's `references/versions.md`.
+targets the `main` branch's toolchain: modules at `go 1.26.10` under `go.work`
+`1.27.1`, and `otelgrpc`/`otelhttp` v0.72.0. On `go-1.23`, use v0.63.0 for the
+contrib instrumentation; see `references/versions.md` in the skill.
 
 ```bash
 cd example
-go run ./otel        # OpenTelemetry initialization + net/http + gRPC
-go run ./taskpool    # bounded parallel fan-out, ordered results, cancellation
+go run ./server      # HTTP + gRPC server, instrumented
+go run ./client      # paired client: HTTP call, gRPC unary, gRPC stream
+go test -tags e2e ./e2e/   # asserts the traces and logs connect
 ```
 
-Alternatively, from the repository root:
+`server` prints the two addresses it bound to, and `client` takes them as flags.
+Both read `config.yaml` from this directory unless `BS_OTEL_CONFIG` points
+elsewhere.
 
-```bash
-go run github.com/LinPr/go-bootstrap/example/otel
-go run github.com/LinPr/go-bootstrap/example/taskpool
+## Layout
+
+```
+example/
+├── config.yaml              # shared configuration; `observability` is top-level
+├── otelconf/                # the observability schema and its mapping (shared)
+│   ├── config.go            #   tagged struct, Load, Validate
+│   └── otel.go              #   mapping onto bsotel.Config, Init, baggage wrapper
+├── server/
+│   ├── main.go              # wiring: one Init, both servers, graceful shutdown
+│   ├── api/                 # generated OrderService protobuf/gRPC code
+│   └── internal/
+│       ├── order/           # domain store, service metrics, span helpers
+│       ├── httpapi/         # HTTP handlers, which call the gRPC API
+│       └── grpcapi/         # gRPC handlers
+├── client/main.go           # paired client for the server above
+├── e2e/e2e_test.go          # end-to-end trace/log assertions
+└── taskpool/main.go         # the task-pool skill's example
 ```
 
-## `otel` — what the `/go-bootstrap:otel` skill produces
+Each layer exists to show one thing:
 
-| File | Role |
+| Layer | What it demonstrates |
 | --- | --- |
-| `otel/config.yaml` | the service configuration; `observability` is a top-level section |
-| `otel/config.go` | Phase 3: the service's own config struct, its validation, and the mapping onto `bsotel.Config` |
-| `otel/main.go` | loads the file, calls `bsotel.NewOtelProviders` once, starts both servers, makes one end-to-end request |
-| `otel/http.go` | Phase 5: `NewHttpServerOtelHandler` + a client with the OTel transport |
-| `otel/grpc.go` | Phase 5: `otelgrpc` spans plus `bsgrpc` baggage, logging and payload metrics |
-| `otel/metrics.go` | application instruments created after the meter provider is installed |
-| `otel/store.go` | Phase 5b: `otelgorm` on a gorm handle, sqlite in memory |
-| `otel/redis.go` | Phase 5b: `redisotel` hooks on a go-redis v9 client, miniredis in process |
-| `otel/kafka.go` | Phase 5b: `kotel` hooks on a franz-go client, kfake in process |
-| `otel/mongo.go` | Phase 5b: `otelmongo` command monitor; skipped unless `MONGO_URI` is set |
+| `otelconf` | the library does not deserialize; the service owns the schema and maps it |
+| `server/main.go` | one initialization before serving, shutdown deferred first |
+| `server/internal/httpapi` | server span from `NewHttpServerOtelHandler`; `r.Context()` flows down |
+| `server/internal/grpcapi` | `otelgrpc` spans plus `bsgrpc` baggage and logging |
+| `server/internal/order` | application instruments and `slog.InfoContext` in a request path |
+| `client/main.go` | client spans from the OTel transports; traceparent reaches the server |
 
-There is no `internal/observability` wrapper and no `Init` layer. The service reads
-its own configuration, maps it onto `bsotel.Config`, and hands it to
-`NewOtelProviders` directly — the same shape a business service should use.
+## The trace the example produces
 
-The flow is one trace across both protocols:
+One HTTP request from the client becomes one trace spanning both processes:
 
 ```
-main (demo-root span)
-  └─ HTTP client span ──► net/http server span
-                            └─ HTTP handler
-                                 └─ gRPC client span ──► gRPC server span
-                                                            └─ health.Check
+client:  client.http
+           └─ HTTP GET ─────────────► server: GET /orders/{id}
+                                                └─ server: order.GetOrder
+                                                     └─ gRPC client span ──► gRPC server span
 ```
 
-Phase 5b then adds one trace per data store, each on the client the service
-already owns: gorm (`gorm.*`), redis (`get`, `incr`, `ping`), Kafka
-(`<topic> publish`, `<topic> receive`) and, when `MONGO_URI` is set, mongo
-(`orders.insert`). gorm, redis and Kafka run against in-process fakes, so
-`go run ./otel` needs no Docker; mongo is the one store that needs a server.
+The direct gRPC call and the streaming call each produce their own trace, also
+spanning client and server.
 
-The HTTP handler forwards `x-request-id` and `x-tenant-id` as gRPC metadata;
-`UnaryServerBaggageInterceptor` promotes them to baggage, and the wrapped slog
-handler puts them on every record emitted on the gRPC side. Records, spans and
-metrics all go to stdout.
+What the example deliberately does **not** do:
 
-Things the skill tells you not to do, and this example does not:
+- it does not start from `bsotel.Config{}`; `Init` starts from `DefaultConfig()`
+- it does not read `OTEL_EXPORTER_OTLP_*`; the library takes explicit addresses.
+  `BS_OTEL_ENDPOINT` exists only so `scripts/weaver_check.sh` can point the
+  binaries at its listener
+- it does not hard-code which request headers reach the logs: `log.baggage_members`
+  in `config.yaml` decides, and the list is empty-safe
+- it does not rename metrics for conformance; the OTel names are used because this
+  is a new service. A service with dashboards keeps its Prometheus names — see
+  Phase 5 of the skill
 
-- it starts from `DefaultConfig()`, never from `Config{}`
-- it pins `otelgrpc` to `v0.72.0` (the `go-1.23` branch uses `v0.63.0`)
-- it uses full URLs for HTTP exporters and `host:port` for gRPC ones
-- it shuts down with a timeout
+## The end-to-end test
 
-To send to a collector instead of stdout, edit `otel/config.yaml`: set each
-`exporter` to `http` or `grpc` and give the matching `remote_addr`. Both OTLP
-exporters are insecure; terminate TLS in the Collector.
-`BS_OTEL_ENDPOINT` switches all three signals to gRPC at once, which is how the
-skill's `scripts/weaver_check.sh` runs its conformance check:
+`e2e/e2e_test.go` is the executable form of the skill's Phase 4 and Phase 5 gates.
+It starts both binaries, drives one HTTP request, one unary gRPC call and one
+streaming call, and then asserts on the captured output:
+
+| Assertion | Catches |
+| --- | --- |
+| a span carries a non-zero trace id, in each process | instrumentation not installed, or spans not exported |
+| a log record carries a non-zero trace id, in each process | `slog.InfoContext` missing, or the call site used a background context |
+| client and server share a trace id | traceparent not crossing the wire |
+| a log record carries `x-request-id` | baggage promotion or the `slogbaggage` wrapper missing |
+
+It is guarded by the `e2e` build tag, so `go test ./...` stays fast.
+
+## Running the conformance check
 
 ```bash
 PATH="$HOME/.local/bin:$PATH" \
-  bash .plugins/go-bootstrap/skills/otel/scripts/weaver_check.sh \
-  -c 'env -u GOROOT -u GOTOOLCHAIN /usr/local/go/bin/go run ./otel' -o /tmp/otel-report
+  bash ../.plugins/go-bootstrap/skills/otel/scripts/weaver_check.sh \
+  -c 'go run ./server' -d 20 -o /tmp/otel-report
 ```
 
-Exit code `2` means weaver found violations and the report exists — that is the
-normal first result, not a failure.
+Exit code `2` means weaver found violations and the report exists — the normal
+first result, not a failure.
 
-The metrics provider always registers a Prometheus reader in addition to the
-configured exporter. This example does not expose `/metrics`; a real service
-should serve it with `promhttp.Handler()` or knowingly ignore it.
+## `taskpool`
 
-## `taskpool` — what the `/go-bootstrap:taskpool` skill produces
-
-`taskpool/main.go` runs two demos:
-
-1. **Fan-out.** Eight tasks, three workers. Results come back in submission
-   order, and the example tracks the in-flight count to show the pool never
-   exceeds its worker limit.
-2. **Cancellation.** `Run` receives a context with a deadline. Results keep
-   their length; tasks the workers did not reach stay at `T`'s zero value.
-   `Run` returns no error, so the caller checks `ctx.Err()` and the zero values.
-
-The pool does no panic recovery and does not copy the task list: submit all
-tasks before calling `Run`.
+`taskpool/main.go` runs two demos: a bounded fan-out whose results come back in
+submission order, and a run whose context expires to show that unreached tasks
+stay at `T`'s zero value. The pool does no panic recovery and does not copy the
+task list: submit all tasks before calling `Run`.

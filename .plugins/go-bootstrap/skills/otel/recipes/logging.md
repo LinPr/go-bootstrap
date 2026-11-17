@@ -27,19 +27,33 @@ structs, maps, slices — inside `slog.Attr` before the bridge flattens them wit
 `%+v`. Without it those values arrive as Go-formatted strings. `error` values always
 pass through unchanged. Structs lose unexported fields when encoded.
 
-To add baggage members to every record, wrap the handler. Do this **before**
-`NewOtelProviders` runs if you want the default logger to include it, or accept that
-`NewOtelProviders` overwrites `slog.Default`:
+### Request headers on every record
+
+`slogbaggage` copies selected **baggage members** onto log records, so a log line
+carries the request id the request arrived with. The keys are a product decision, not
+a default: ask the user which headers their gateway sets (a request id, a tenant id, a
+correlation id) in Phase 2, and put the answer in the service's config rather than a
+literal here.
 
 ```go
 import bsslogbaggage "github.com/LinPr/go-bootstrap/otel/handler/slogbaggage"
 
-handler := bsslogbaggage.NewBaggageHandler(
-    slog.Default().Handler(),
-    bsslogbaggage.WithBaggageMembers("user.id", "request.id"),
-)
-slog.SetDefault(slog.New(handler)) // must run AFTER NewOtelProviders
+if members := cfg.Observability.Log.BaggageMembers; len(members) > 0 {
+    handler := bsslogbaggage.NewBaggageHandler(
+        slog.Default().Handler(),
+        bsslogbaggage.WithBaggageMembers(members...),
+    )
+    slog.SetDefault(slog.New(handler)) // must run AFTER NewOtelProviders
+}
 ```
+
+Two prerequisites that are easy to miss:
+
+- the keys have to be in **baggage** already. `gin` gets that from
+  `WithOtelBaggageFromHeader`, gRPC from `UnaryServerBaggageInterceptor`; `net/http`
+  has no such middleware, so promote the header with
+  `baggage.NewMember` + `baggage.ContextWithBaggage` in the handler.
+- with an empty list, skip the wrapper entirely instead of wrapping with no members.
 
 On `@go-1.23` the package is `github.com/LinPr/go-bootstrap/otel/slogbaggage`; the
 API is identical, only the import path differs.
@@ -47,7 +61,10 @@ API is identical, only the import path differs.
 `Log.Level` accepts `debug`, `info`, `warn`, `error` (case-insensitive, trimmed).
 Anything else fails with `unsupported log level: <value>`.
 
-## zap
+## zap (only when the service is already on it)
+
+`slog` is the bridge to recommend. Use `zap` only when the service already logs with
+it everywhere and converting the call sites is out of scope; state that in the plan.
 
 ```go
 cfg.Log.Logger = bsotel.LoggerTypeZap

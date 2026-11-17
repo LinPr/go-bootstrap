@@ -91,7 +91,7 @@ Go floor, so check it before adding on a 1.23 service:
 | franz-go | `twmb/franz-go/plugin/kotel` | 1.23 | hooks are set at client construction |
 | mongo-driver v1 | `.../mongo/otelmongo` | 1.23 | v2 driver is not supported |
 
-These are all validated together in `example/otel` on `main`. On `go-1.23`, verify each
+These are all validated together in `example/server` on `main`. On `go-1.23`, verify each
 `go get` does not request a toolchain upgrade before adding it to the plan — the
 pattern from pitfall 13 applies to every one of them, not just `otelgin`/`otelgrpc`.
 

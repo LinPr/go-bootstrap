@@ -102,7 +102,7 @@ If `go get` fails with a toolchain-upgrade message, do not accept the upgrade. P
 
 ## Third-party client instrumentation
 
-These are validated in `example/otel` in this repository, on the `main` branch
+These are validated in `example/server` and `example/client` in this repository, on the `main` branch
 (`go 1.27.x` toolchain). The versions below are what the reference service actually
 builds and emits telemetry with — start from them, then confirm the imported API with
 `go doc <pkg>` before generating code, because every one of these packages has changed

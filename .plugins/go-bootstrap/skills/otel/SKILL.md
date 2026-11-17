@@ -175,10 +175,24 @@ Ask the user which signals they want. Do not assume "all three":
 - **metrics** — needs a scrape endpoint or push target. Default yes only if asked for.
 
 A service that only wants logs is a valid, finished integration. Record the answer in
-the plan and make the wrapper reflect it (`Log.Enable`, `Trace.Enable`,
+the plan and make the mapping reflect it (`Log.Enable`, `Trace.Enable`,
 `Metric.Enable`), so the disabled signals are off on purpose rather than zero-valued.
 The conformance report must then state which signals were out of scope — otherwise
 every missing metric looks like a defect.
+
+Also ask, because each answer changes the size of the diff:
+
+- **Which request headers should appear on every log record?** (a request id, a tenant
+  id, a correlation id). Do not guess — the name depends on the service's gateway.
+  Empty is a valid answer: no request headers are written into logs.
+- **Is the service's logging already `slog`?** If it uses logrus, zap or a package
+  level logger, the call sites have to be converted to `slog.XxxContext(ctx, ...)` or
+  the records never carry a trace id. Count the call sites and put that in the plan;
+  it is usually the largest part of the work.
+- **Does the service already export Prometheus metrics?** If yes, ask whether the
+  existing metric names may change. Renaming to conformant OTel names breaks
+  dashboards and alerts, so it needs an explicit yes. When `Metric.Enable` is false,
+  touch nothing at all.
 
 Then write the plan to **`otel-report/integration-plan.md`** and wait for
 confirmation. Writing it to a file rather than leaving it in the conversation is what
@@ -191,6 +205,10 @@ they are copied instead of reconstructed from memory. It must state:
   the decision (instrument / skip / ask again later)
 - whether the service has a collector endpoint
 - every file that will change, and every config key that will be added
+- **the logging migration**: logger in use, number of call sites to convert, and the
+  baggage members chosen above
+- **the metrics decision**: which existing instruments stay as Prometheus, which move
+  to the meter, and whether any rename was approved
 - the ctx-propagation changes this will require (which functions gain a `ctx` first
   parameter, and which `context.Background()` call sites disappear)
 - what the operator must supply (endpoint, headers, `/metrics` exposure)
@@ -215,34 +233,39 @@ behaviours there silently produce wrong code: `bool` fields such as `Enable` are
 assigned directly, the numeric fields treat zero as "keep the default", and an empty
 `ServiceName` falls back to `go-bootstrap` instead of failing.
 
-### Parse straight into `bsotel.Config` does not work
+### The library does not deserialize: the service does
 
-`Config`, `LogConfig`, `TraceConfig` and `MetricConfig` carry **no yaml or json
-tags**, so decoding a file into the SDK struct leaves `service_name`,
-`sampling_ratio`, `interval_seconds` and every other multi-word field at its zero
-value, with no error. Verified: a YAML file decoded into `bsotel.Config` kept
+`bsotel.Config`, `LogConfig`, `TraceConfig` and `MetricConfig` carry **no struct
+tags** — by design. The library is not a config loader, so it never sees a file, and
+decoding a file into these structs would leave `service_name`, `sampling_ratio`,
+`interval_seconds` and every other multi-word field at its zero value with no error.
+Measured: a YAML file decoded into `bsotel.Config` kept
 `service.name = "go-bootstrap"` and `sampling_ratio = 0`.
 
-So the service owns a small config struct with explicit tags, and maps it across.
-`example/otel/config.go` is the reference implementation; copy its shape rather than
-inventing another one:
+So the service owns the schema, decodes the file with **whatever it already uses**,
+and maps the result onto `bsotel.Config` field by field.
 
-```go
-type Config struct {
-    Observability ObservabilityConfig `yaml:"observability"`
-}
+**Do not prescribe a config library.** Which loader a service uses — viper,
+yaml.v3, toml, envconfig, a hand-rolled `flag` + struct, a remote config centre —
+is an existing decision of that codebase, and this integration must not change it.
+Find the loader already in the repo in Phase 0 and extend that schema, or hand the
+values across as parameters when the service has no config file at all. Concretely:
 
-func (c *Config) toOtel() *bsotel.Config {
-    cfg := bsotel.DefaultConfig()          // never bsotel.Config{}
-    cfg.ServiceName = c.Observability.ServiceName
-    cfg.Trace.Enable = c.Observability.Trace.Enable
-    ...
-    return cfg
-}
-```
+- if `LoadConfig` / `InitConf` / a `conf` package already exists, add an
+  `Observability` block to it and map from there
+- if the service reads env vars only, map from those; do not add a file
+- if there is no configuration layer, take the values as function parameters and
+  skip the file entirely
+- never add a config dependency to `go.mod` for this integration alone
 
-The YAML/TOML library is the service's choice — match whatever it already uses
-(`gopkg.in/yaml.v3`, `BurntSushi/toml`, viper). The structure is what matters.
+`example/otelconf` uses `gopkg.in/yaml.v3` only because the example has no other
+loader; it is one possible shape, not the required one. Reuse its structure — a
+tagged struct of the service's own, a `validate`, then a mechanical mapping — and
+nothing else.
+
+Keep the mapping mechanical — one line per field, no defaults invented in it. Every
+default belongs in `DefaultConfig()`; a second set of defaults here is how the two
+drift apart.
 
 ### Config lives at the top level
 
@@ -270,7 +293,7 @@ observability:
     cardinality_limit: 2000
   log:
     enable: true
-    logger: slog                            # slog | zap
+    logger: slog                            # slog only — see the rule below
     exporter: http                          # stdout | http | grpc | file | file_json | file_otlp_json
     level: debug
     pretty: false
@@ -295,8 +318,11 @@ Rules for the schema:
   `go-bootstrap` silently
 - HTTP exporters take a full signal URL, gRPC ones take `host:port`; both are
   insecure
-- `logger` is constrained to `slog` or `zap`; `logrus` and `logr` are accepted by the
-  SDK and install nothing
+- **`logger` is `slog`.** Recommend slog to every service and generate it as the
+  default. `zap` compiles and works, but do not offer it as an equal option: a
+  service on zap gets `slog` bridging only when its call sites are converted, and
+  the two bridges have different caller-attribute behaviour. `logrus` and `logr` are
+  accepted by the SDK and install nothing — refuse them outright (Phase 4).
 
 ### Wire it into `main`
 
@@ -326,13 +352,18 @@ change `service_name` in the config and confirm the exported resource reflects i
 
 ## Phase 4 — Route logs into OTel
 
-Only `slog` and `zap` are implemented. Read `recipes/logging.md`.
+**`slog` is the supported bridge.** Generate it for every service, and recommend it
+without offering an equivalent alternative. `zap` exists in the library but do not
+propose it unless the service already uses zap everywhere and converting the call
+sites is out of scope — say so explicitly in the plan when that happens, and note
+that its caller attributes differ from the slog bridge.
 
 - `slog` → `Log.Logger = bsotel.LoggerTypeSlog`. This sets `slog.SetDefault`.
-- `zap` → `Log.Logger = bsotel.LoggerTypeZap`. This calls `zap.ReplaceGlobals`.
+- `zap` → `Log.Logger = bsotel.LoggerTypeZap`. `zap.ReplaceGlobals`. Only when the
+  service is already on zap.
 - `logrus` / `logr` → **refuse**. They are accepted by the config without error but
-  install nothing, so logs silently never reach OTel. Tell the user and offer either
-  a bridge written by the team, or migrating the call sites.
+  install nothing, so logs silently never reach OTel. Offer the team either a bridge
+  they own, or migration of the call sites to slog.
 
 Regardless of the bridge, `Log.Level` accepts only `debug`, `info`, `warn`, `error`;
 anything else fails initialization.
@@ -340,6 +371,98 @@ anything else fails initialization.
 For trace correlation, use `slog.InfoContext(ctx, ...)`. The `ctx` variant is what
 lets the handler pick up the span context; `slog.Info(...)` cannot, no matter how the
 handler is configured.
+
+### Migrating the service's own log calls (this is the bulk of the work)
+
+Installing the bridge is not enough. A service that logged through logrus, zap, or a
+package-level `slog.Info` keeps producing records with **no trace id**, and that is
+the whole point of the exercise. Replacing the call sites is part of Phase 4, not an
+optional extra, and it is usually the largest diff in the integration. Put it in the
+Phase 2 plan with a count.
+
+The transformation is mechanical:
+
+```go
+// before
+log.Printf("order %s failed: %v", id, err)
+logger.WithField("order", id).Error(err)          // logrus
+log.Infof("order %s created", id)
+
+// after — ctx is the request context, always the first argument
+slog.ErrorContext(ctx, "order failed", "order", id, "error", err)
+slog.InfoContext(ctx, "order created", "order", id)
+```
+
+Rules for the sweep:
+
+- **every record gets the request `ctx`.** Use the `Context` variants —
+  `DebugContext`, `InfoContext`, `WarnContext`, `ErrorContext`. A call with
+  `context.Background()` in a request path defeats the migration: it compiles, and the
+  record carries trace id zero.
+- **keep structured fields, change only the shape.** `WithField("k", v)` becomes an
+  attribute pair `"k", v`; do not flatten them into the message string.
+- **preserve levels.** `logrus.Warn` → `slog.Warn`, `Error` → `slog.Error`.
+  `Log.Level` filters on the OTel severity of the record, so a level that moved
+  changes what appears.
+- **error values pass as a value**, `"error", err`, not `err.Error()`.
+- **do not touch unrelated logging.** If a package genuinely has no request context
+  (startup, background workers), keep `slog.Info` there; the gate is about request
+  paths, not every call.
+- **keep the diff verifiable.** Replace package by package, and after each one run
+  the gate below. A single sweep across the repo produces a diff nobody reviews.
+
+`detect.sh` reports which loggers the service imports; that list, minus slog, is the
+migration scope. A repo that mixes logrus and slog needs one pass per logger.
+
+Gate, in this order:
+
+1. `go build ./...` — the shapes changed, so this catches call-site mistakes.
+2. Capture one real request and assert the record carries a trace id:
+
+```bash
+go run ./cmd/api > /tmp/otel-run.log 2>&1     # trigger one request, then stop it
+python3 scripts/verify_trace.py /tmp/otel-run.log --require-log
+```
+
+3. `grep -rn 'log\.\(Printf\|Println\|Print\)\|logrus\.\|zap\.L()' --include='*.go' .`
+   and confirm every remaining hit is outside a request path. Report the count in the
+   hand-off.
+
+### Request headers in logs
+
+`slogbaggage` exists for one purpose: copying selected **baggage members** onto every
+log record, so a log line carries the request id the request arrived with. It is not
+about OpenTelemetry internals.
+
+**Do not choose the keys for the user.** Which headers are worth logging depends
+entirely on the service's gateway: one team has `X-Ucloud-Request-Uuid`, another
+`x-request-id`, another `trace-id-and-tenant` pairs. Ask in Phase 2, for example:
+
+> Which request headers should appear on every log record? (e.g. a request id, a
+> tenant id, a correlation id). Leave it empty and no request headers are added.
+
+Then:
+
+- put the answer in the config as a list (`log.baggage_members`), not as a literal in
+  the code, so it can change per environment
+- wire nothing when the list is empty — skip the handler entirely rather than wrapping
+  with zero members
+- remember the prerequisite: the keys must already be **baggage**. `gin` and `gRPC`
+  get that from `WithOtelBaggageFromHeader` / `UnaryServerBaggageInterceptor`;
+  `net/http` has no such middleware, so the service has to promote the header itself
+- the handler wraps the slog handler **after** `NewOtelProviders`, which calls
+  `slog.SetDefault`; wrapping first is silently replaced
+
+```go
+if len(cfg.Observability.Log.BaggageMembers) > 0 {
+    slog.SetDefault(slog.New(
+        slogbaggage.NewBaggageHandler(
+            slog.Default().Handler(),
+            slogbaggage.WithBaggageMembers(cfg.Observability.Log.BaggageMembers...),
+        ),
+    ))
+}
+```
 
 Gate: capture one real run and let `scripts/verify_trace.py` assert it, rather than
 reading the output by eye:
@@ -350,7 +473,8 @@ python3 scripts/verify_trace.py /tmp/otel-run.log --require-log
 ```
 
 It exits non-zero when no record carries a non-zero trace id, which is exactly the
-failure this gate is meant to catch.
+failure this gate is meant to catch. If baggage members were configured, also
+confirm one of them appears on the record.
 
 ## Phase 5 — Instrument the boundaries
 
@@ -375,6 +499,55 @@ Ask before instrumenting: the honest options are a community contrib package, or
 thin `otel.Tracer` wrapper around the client the team already trusts. In both cases
 the report must say the client is instrumented by team-written code, not by this
 skill.
+
+### Replacing the service's own metrics
+
+The Prometheus client (`prometheus/client_golang`) and OTel meters can coexist in one
+process, and usually should during a migration. How much to move depends on what the
+service already has, so ask in Phase 2 and record the answer.
+
+**If `Metric.Enable` is false, change nothing.** The service keeps its existing
+Prometheus instruments, its existing registration, and its existing `/metrics`
+handler exactly as they are. Do not rename anything, do not re-register anything, and
+do not add an OTel meter "for later". A disabled signal means the metrics work is out
+of scope for this integration, and the report says so.
+
+**If `Metric.Enable` is true**, decide per metric what happens:
+
+| Existing instrument | Option | Effect |
+| --- | --- | --- |
+| already fine where it is | leave as Prometheus | name and dashboard unchanged; OTel just adds its own signals |
+| should also go to OTLP | create the same metric through `otel.Meter` | one definition, two exporters, only if the names line up |
+| should move to OTel | replace the instrument, keep the name | dashboard keeps working while the pipeline changes |
+| should move and be conformant | replace the instrument **and** rename | needs the user's approval, see below |
+
+**Renaming is a dashboard change, and that is the user's decision.** OTel names are
+dotted and namespaced (`http.server.request.duration`, `orders.created.total`),
+Prometheus names are underscored (`http_server_request_duration_seconds`), and the
+exporter already handles the conversion without a rename. A rename therefore buys
+conformance and costs every dashboard, alert and recording rule that references the
+old name. Never rename silently:
+
+1. list the metrics that would be renamed, with old and new names
+2. say which dashboards, alerts or SLOs reference them, if the repo or the user can
+   tell you
+3. get explicit approval, then keep the old instrument registered for one release if
+   the team wants a transition period
+4. record the decision in the conformance report
+
+If the user declines the rename, that is a legitimate outcome: keep the Prometheus
+names, and note in the report that the metric findings are expected and intentional.
+The weaver check will report them as custom metrics — that is the measurement being
+correct, not a defect to fix.
+
+Two practical notes when adding OTel instruments:
+
+- the Prometheus reader is registered by `NewOtelProviders` even when `Metric.Enable`
+  is false and even when the exporter is stdout. If the service also runs
+  `client_golang`, only one of them should own `/metrics`; decide which and say so.
+- a metric created through `otel.Meter` appears in both the Prometheus endpoint and
+  the OTLP exporter, so a half-migrated service can ship both names for one value
+  during the transition.
 
 Gate: make one real request end to end and let the verifier assert the whole path:
 
@@ -404,9 +577,10 @@ Only after Phase 5 is green:
   team will set. **The modules do not read them**: `NewOtelProviders` takes explicit
   `RemoteAddr`/`Headers` fields, so honour these variables in the service's own
   settings layer if the platform team expects them — that is, read them in `Load`
-  and apply them before `ToOtel`. Neither the template nor `example/otel` maps them;
-  the example adds a `BS_OTEL_ENDPOINT` override only so `scripts/weaver_check.sh`
-  can point it at its OTLP listener. Copying that override into a real service is
+  and apply them before mapping onto `bsotel.Config`. Neither the template nor
+  `example/otelconf` maps them; the example adds a `BS_OTEL_ENDPOINT` override only
+  so `scripts/weaver_check.sh` can point it at its OTLP listener. Copying that
+  override into a real service is
   fine; claiming the variables work without wiring them is not.
 
 Gate: telemetry shows up in the collector, and `/metrics` responds if exposed.
@@ -490,7 +664,7 @@ bash scripts/weaver_check.sh -c '<command that starts the service>' -o ./otel-re
 
 It exports `BS_OTEL_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and `OTEL_EXPORTER_OTLP_INSECURE=true` to the
-service. The service has to read at least one of them — `example/otel` reads
+service. The service has to read at least one of them — `example/otelconf` reads
 `BS_OTEL_ENDPOINT` and switches all three signals to gRPC; a config-driven service
 that reads none will keep the exporters from its file, export to stdout, and the
 harness will (correctly) report that it measured nothing. Pass `-d` to change the
@@ -590,4 +764,4 @@ Report:
 | `scripts/detect.sh` | Phase 0 |
 | `scripts/weaver_check.sh` | Phase 8 — start weaver, run the service, produce the report |
 | `scripts/conformance_report.py` | Phase 8 — regenerate the Markdown from `live_check.json` |
-| `example/otel` in the repository | you want the reference end state: a `config.yaml`, net/http, gRPC and the four data-store clients in one runnable service |
+| `example/server` + `example/client` | the reference end state: a paired HTTP+gRPC server and client, the shared `example/otelconf` schema, and `example/e2e` asserting the traces connect |

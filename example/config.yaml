@@ -1,8 +1,5 @@
 # The observability block is top-level: nothing wraps it, and the service's other
 # configuration sections sit beside it, not around it.
-#
-# Every value here is read by config.go and mapped onto bsotel.Config. The struct
-# in that file is the business-side schema; bsotel.Config is what the SDK takes.
 observability:
   service_name: go-bootstrap-example
   service_version: 0.1.0
@@ -25,26 +22,28 @@ observability:
     # headers:
     #   Authorization: Basic <token>
     pretty: false
-    interval_seconds: 1     # 30 in a real service; shortened so this demo flushes
-    enable_runtime_metrics: false
+    interval_seconds: 30
+    enable_runtime_metrics: true
     cardinality_limit: 2000
-    # The Prometheus reader is always registered by the SDK. Serve it yourself
-    # with promhttp.Handler() on your own address; there is no exporter value
-    # that turns it off.
+    # A Prometheus reader is always registered by the library, in addition to the
+    # exporter above. Serve it yourself if you want /metrics; no exporter value
+    # turns it off.
 
   log:
     enable: true
-    logger: slog            # slog | zap (logrus and logr are accepted but install nothing)
+    logger: slog            # slog is the supported bridge
     exporter: stdout        # stdout | http | grpc | file | file_json | file_otlp_json
     level: debug            # debug | info | warn | error
-    pretty: true
+    pretty: false
     attribute_count_limit: 128
-    # remote_addr: http://127.0.0.1:4318/v1/logs
-    # headers:
-    #   Authorization: Basic <token>
-    # rotate applies only to the file exporters.
-    rotate:
-      filename: stdout      # a real path rotates via lumberjack; "stdout" keeps it on stdout
+    # Baggage members copied onto every log record. They are the request headers
+    # this service's gateway sets and that anything worth correlating logs to.
+    # Leave the list empty to write no request headers into logs.
+    baggage_members:
+      - x-request-id
+      - x-tenant-id
+    rotate:                 # file exporters only
+      filename: stdout
       max_mb: 1024
       max_day: 1
       max_backups: 7

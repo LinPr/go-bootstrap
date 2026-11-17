@@ -1,172 +1,162 @@
-// Package config holds the observability part of this service's configuration.
+// Package observability holds this service's OpenTelemetry settings and the
+// mapping onto the library's Config.
 //
-// Generated from the go-bootstrap skill. There is deliberately no Init wrapper:
-// main loads the file, maps it with toOtel, and calls bsotel.NewOtelProviders.
+// Generated from the go-bootstrap skill. Two things are deliberate:
 //
-// Adapt the struct tags and validation to what the service already uses for its
-// own settings. The YAML library here is a placeholder — swap it for the one the
-// service already depends on (toml, viper, koanf) and keep the shape.
-package config
+//   - there is no Init wrapper. main calls bsotel.NewOtelProviders once, with
+//     the result of Settings.ToOtel().
+//   - there is no config parser here, and no struct tags. How the values get
+//     into Settings is the service's existing decision (viper, yaml, toml, env
+//     vars, flags, a config centre). Fill them there and call ToOtel.
+//
+// The library itself does no deserialization: bsotel.Config has no tags either.
+package observability
 
 import (
 	"fmt"
-	"os"
-	"slices"
-	"strings"
+	"time"
 
 	bsotel "github.com/LinPr/go-bootstrap/otel"
-	"gopkg.in/yaml.v3"
 )
 
-// Config is the service configuration. Observability is a top-level section,
-// a sibling of whatever else the service defines.
-type Config struct {
-	Observability Observability `yaml:"observability"`
+// Settings are the observability values the service supplies at startup.
+// Populate this from the service's own configuration loader; the field names
+// are the only contract, and they are not tied to any file format.
+type Settings struct {
+	ServiceName    string
+	ServiceVersion string
+
+	// BaggageMembers names the baggage keys copied onto every log record — the
+	// request id, tenant id or correlation id this service's gateway sets.
+	// Empty means no request headers are written into logs.
+	BaggageMembers []string
+
+	Trace  TraceSettings
+	Metric MetricSettings
+	Log    LogSettings
 }
 
-// Observability mirrors only the fields this service exposes. Parsing directly
-// into bsotel.Config does not work: those structs carry no yaml tags, so
-// multi-word fields such as service_name and sampling_ratio decode to zero.
-type Observability struct {
-	ServiceName    string `yaml:"service_name"`
-	ServiceVersion string `yaml:"service_version"`
-	Trace          Trace  `yaml:"trace"`
-	Metric         Metric `yaml:"metric"`
-	Log            Log    `yaml:"log"`
+type TraceSettings struct {
+	Enable        bool
+	Exporter      string // stdout | http | grpc
+	RemoteAddr    string
+	Headers       map[string]string
+	Pretty        bool
+	SamplingRatio float64
 }
 
-type Trace struct {
-	Enable        bool              `yaml:"enable"`
-	Exporter      string            `yaml:"exporter"` // stdout | http | grpc
-	RemoteAddr    string            `yaml:"remote_addr"`
-	Headers       map[string]string `yaml:"headers"`
-	Pretty        bool              `yaml:"pretty"`
-	SamplingRatio float64           `yaml:"sampling_ratio"`
+type MetricSettings struct {
+	Enable               bool
+	Exporter             string // stdout | http | grpc
+	RemoteAddr           string
+	Headers              map[string]string
+	Pretty               bool
+	IntervalSeconds      int
+	EnableRuntimeMetrics bool
+	CardinalityLimit     int
 }
 
-type Metric struct {
-	Enable               bool              `yaml:"enable"`
-	Exporter             string            `yaml:"exporter"` // stdout | http | grpc
-	RemoteAddr           string            `yaml:"remote_addr"`
-	Headers              map[string]string `yaml:"headers"`
-	Pretty               bool              `yaml:"pretty"`
-	IntervalSeconds      int               `yaml:"interval_seconds"`
-	EnableRuntimeMetrics bool              `yaml:"enable_runtime_metrics"`
-	CardinalityLimit     int               `yaml:"cardinality_limit"`
+type LogSettings struct {
+	Enable              bool
+	Logger              string // slog
+	Exporter            string // stdout | http | grpc | file | file_json | file_otlp_json
+	Level               string // debug | info | warn | error
+	RemoteAddr          string
+	Headers             map[string]string
+	Pretty              bool
+	AttributeCountLimit int
+	Rotate              RotateSettings
 }
 
-type Log struct {
-	Enable              bool              `yaml:"enable"`
-	Logger              string            `yaml:"logger"`   // slog | zap
-	Exporter            string            `yaml:"exporter"` // stdout | http | grpc | file | file_json | file_otlp_json
-	Level               string            `yaml:"level"`    // debug | info | warn | error
-	RemoteAddr          string            `yaml:"remote_addr"`
-	Headers             map[string]string `yaml:"headers"`
-	Pretty              bool              `yaml:"pretty"`
-	AttributeCountLimit int               `yaml:"attribute_count_limit"`
-	Rotate              Rotate            `yaml:"rotate"`
+type RotateSettings struct {
+	Filename   string
+	MaxMB      int
+	MaxDay     int
+	MaxBackups int
+	LocalTime  bool
+	Compress   bool
 }
 
-// Rotate keeps its own tags because bsotel.Rotate tags the fields maxmb/maxday,
-// not the max_mb/max_day a config file is expected to use.
-type Rotate struct {
-	Filename   string `yaml:"filename"`
-	MaxMB      int    `yaml:"max_mb"`
-	MaxDay     int    `yaml:"max_day"`
-	MaxBackups int    `yaml:"max_backups"`
-	LocalTime  bool   `yaml:"local_time"`
-	Compress   bool   `yaml:"compress"`
-}
-
-// Load reads and validates the configuration file.
-func Load(path string) (*Config, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read config %s: %w", path, err)
+// Validate rejects the mistakes the library accepts silently: an empty service
+// name becomes "go-bootstrap", an unknown exporter fails much later with a
+// generic message, and a logger other than slog installs nothing usable.
+func (s *Settings) Validate() error {
+	if s.ServiceName == "" {
+		return fmt.Errorf("observability: ServiceName is required")
 	}
-
-	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	if err := validateExporter("trace", s.Trace.Exporter, "stdout", "http", "grpc"); err != nil {
+		return err
 	}
-	if err := cfg.validate(); err != nil {
-		return nil, fmt.Errorf("config %s: %w", path, err)
+	if err := validateExporter("metric", s.Metric.Exporter, "stdout", "http", "grpc"); err != nil {
+		return err
 	}
-	return &cfg, nil
-}
-
-// validate rejects the mistakes the SDK accepts silently. An empty service name
-// becomes "go-bootstrap"; an unknown exporter fails much later with a generic
-// message; logrus and logr are accepted and install nothing.
-func (c *Config) validate() error {
-	o := &c.Observability
-	if o.ServiceName == "" {
-		return fmt.Errorf("observability.service_name is required")
+	if err := validateExporter("log", s.Log.Exporter,
+		"stdout", "http", "grpc", "file", "file_json", "file_otlp_json"); err != nil {
+		return err
 	}
-
-	for signal, exporter := range map[string]string{
-		"trace":  o.Trace.Exporter,
-		"metric": o.Metric.Exporter,
-		"log":    o.Log.Exporter,
-	} {
-		allowed := map[string][]string{
-			"trace":  {"stdout", "http", "grpc"},
-			"metric": {"stdout", "http", "grpc"},
-			"log":    {"stdout", "http", "grpc", "file", "file_json", "file_otlp_json"},
-		}[signal]
-		if !slices.Contains(allowed, exporter) {
-			return fmt.Errorf("observability.%s.exporter %q is not supported; use one of %s",
-				signal, exporter, strings.Join(allowed, ", "))
-		}
-	}
-
-	if !slices.Contains([]string{"", "slog", "zap"}, o.Log.Logger) {
-		return fmt.Errorf("observability.log.logger %q installs nothing; use slog or zap", o.Log.Logger)
+	// slog is the supported bridge. zap works but is not recommended; logrus and
+	// logr are accepted by the library and install nothing at all.
+	if s.Log.Enable && s.Log.Logger != "slog" {
+		return fmt.Errorf("observability: Log.Logger %q is not supported; use slog", s.Log.Logger)
 	}
 	return nil
 }
 
-// ToOtel maps the service configuration onto the SDK struct. Start from
-// DefaultConfig: a zero-value Config disables every signal.
-func (c *Config) ToOtel() *bsotel.Config {
-	o := &c.Observability
+func validateExporter(signal, value string, allowed ...string) error {
+	for _, a := range allowed {
+		if value == a {
+			return nil
+		}
+	}
+	return fmt.Errorf("observability: %s exporter %q is not supported", signal, value)
+}
+
+// ToOtel maps the settings onto the library's Config. Start from DefaultConfig:
+// bool fields are assigned directly, so a value this mapping forgets would
+// silently disable that signal.
+func (s *Settings) ToOtel() *bsotel.Config {
 	cfg := bsotel.DefaultConfig()
 
-	cfg.ServiceName = o.ServiceName
-	cfg.ServiceVersion = o.ServiceVersion
+	cfg.ServiceName = s.ServiceName
+	cfg.ServiceVersion = s.ServiceVersion
 
-	cfg.Trace.Enable = o.Trace.Enable
-	cfg.Trace.Exporter = bsotel.ExporterType(o.Trace.Exporter)
-	cfg.Trace.RemoteAddr = o.Trace.RemoteAddr
-	cfg.Trace.Headers = o.Trace.Headers
-	cfg.Trace.Pretty = o.Trace.Pretty
-	cfg.Trace.SamplingRatio = o.Trace.SamplingRatio
+	cfg.Trace.Enable = s.Trace.Enable
+	cfg.Trace.Exporter = bsotel.ExporterType(s.Trace.Exporter)
+	cfg.Trace.RemoteAddr = s.Trace.RemoteAddr
+	cfg.Trace.Headers = s.Trace.Headers
+	cfg.Trace.Pretty = s.Trace.Pretty
+	cfg.Trace.SamplingRatio = s.Trace.SamplingRatio
 
-	cfg.Metric.Enable = o.Metric.Enable
-	cfg.Metric.Exporter = bsotel.ExporterType(o.Metric.Exporter)
-	cfg.Metric.RemoteAddr = o.Metric.RemoteAddr
-	cfg.Metric.Headers = o.Metric.Headers
-	cfg.Metric.Pretty = o.Metric.Pretty
-	cfg.Metric.IntervalSeconds = o.Metric.IntervalSeconds
-	cfg.Metric.EnableRuntimeMetrics = o.Metric.EnableRuntimeMetrics
-	cfg.Metric.CardinalityLimit = o.Metric.CardinalityLimit
+	cfg.Metric.Enable = s.Metric.Enable
+	cfg.Metric.Exporter = bsotel.ExporterType(s.Metric.Exporter)
+	cfg.Metric.RemoteAddr = s.Metric.RemoteAddr
+	cfg.Metric.Headers = s.Metric.Headers
+	cfg.Metric.Pretty = s.Metric.Pretty
+	cfg.Metric.IntervalSeconds = s.Metric.IntervalSeconds
+	cfg.Metric.EnableRuntimeMetrics = s.Metric.EnableRuntimeMetrics
+	cfg.Metric.CardinalityLimit = s.Metric.CardinalityLimit
 
-	cfg.Log.Enable = o.Log.Enable
-	cfg.Log.Logger = bsotel.LoggerType(o.Log.Logger)
-	cfg.Log.Exporter = bsotel.ExporterType(o.Log.Exporter)
-	cfg.Log.Level = o.Log.Level
-	cfg.Log.RemoteAddr = o.Log.RemoteAddr
-	cfg.Log.Headers = o.Log.Headers
-	cfg.Log.Pretty = o.Log.Pretty
-	cfg.Log.AttributeCountLimit = o.Log.AttributeCountLimit
+	cfg.Log.Enable = s.Log.Enable
+	cfg.Log.Logger = bsotel.LoggerType(s.Log.Logger)
+	cfg.Log.Exporter = bsotel.ExporterType(s.Log.Exporter)
+	cfg.Log.Level = s.Log.Level
+	cfg.Log.RemoteAddr = s.Log.RemoteAddr
+	cfg.Log.Headers = s.Log.Headers
+	cfg.Log.Pretty = s.Log.Pretty
+	cfg.Log.AttributeCountLimit = s.Log.AttributeCountLimit
 	cfg.Log.Rotate = bsotel.Rotate{
-		Filename:   o.Log.Rotate.Filename,
-		MaxMB:      o.Log.Rotate.MaxMB,
-		MaxDay:     o.Log.Rotate.MaxDay,
-		MaxBackups: o.Log.Rotate.MaxBackups,
-		LocalTime:  o.Log.Rotate.LocalTime,
-		Compress:   o.Log.Rotate.Compress,
+		Filename:   s.Log.Rotate.Filename,
+		MaxMB:      s.Log.Rotate.MaxMB,
+		MaxDay:     s.Log.Rotate.MaxDay,
+		MaxBackups: s.Log.Rotate.MaxBackups,
+		LocalTime:  s.Log.Rotate.LocalTime,
+		Compress:   s.Log.Rotate.Compress,
 	}
 
 	return cfg
 }
+
+// ShutdownTimeout bounds the flush when the service stops. Batched exports need
+// time to reach the collector; a background context can block forever against
+// an unreachable one.
+const ShutdownTimeout = 10 * time.Second
