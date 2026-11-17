@@ -75,9 +75,6 @@ if [ -n "$gomod" ]; then
 fi
 
 # --- Frameworks and logging --------------------------------------------------
-has_dep() { grep -q -- "$1" "$2" 2>/dev/null; }
-
-# --- Frameworks and logging --------------------------------------------------
 # Frameworks are detected from real imports, not from go.mod: gin and grpc are
 # extremely common indirect dependencies, and go.mod alone would report a gin
 # service to every caller that merely pulls gin in transitively.

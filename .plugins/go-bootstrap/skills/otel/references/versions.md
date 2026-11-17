@@ -78,15 +78,21 @@ requires go >= 1.26.0 (running go 1.23.0; GOTOOLCHAIN=local)
 
 Pin the versions this repository itself tests against:
 
-| Service ref | `otelgin` / `otelgrpc` / `otelhttp` |
-| --- | --- |
-| `@main` | `v0.72.0` |
-| `@go-1.23` | `v0.63.0` |
+| Service ref | `otelgin` / `otelgrpc` / `otelhttp` | `otelmongo` |
+| --- | --- | --- |
+| `@main` | `v0.72.0` | `v0.72.0` |
+| `@go-1.23` | `v0.63.0` | `v0.63.0` |
+
+`otelmongo` is not an `otelgin`-style integration, but it follows the same release
+train and has the same problem: `v0.72.0` declares `go 1.26.0`, while `v0.63.0`
+declares `go 1.23.0`. On a 1.23 service, a bare `go get` resolves to the newest and
+fails, so pin it as well.
 
 ```bash
 go get go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.63.0
 go get go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin@v0.63.0
 go get go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.63.0
+go get go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/mongo/otelmongo@v0.63.0
 ```
 
 `net/http` needs no extra pin: `github.com/LinPr/go-bootstrap/http` already requires

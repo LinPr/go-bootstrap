@@ -53,10 +53,20 @@ type Config struct {
 // Init installs the OpenTelemetry providers and the global logger bridge.
 // Call it once from main, before serving traffic.
 func Init(ctx context.Context, cfg Config) (func(context.Context) error, error) {
+	// ServiceName is empty-defaulted to "go-bootstrap" by the module, with no
+	// error: every signal then reports under the SDK's own name and looks like
+	// library telemetry. Catch it here instead.
+	if cfg.ServiceName == "" {
+		return nil, fmt.Errorf("observability: ServiceName is required")
+	}
+
 	otelCfg := bsotel.DefaultConfig()
 
 	otelCfg.ServiceName = cfg.ServiceName
 	otelCfg.ServiceVersion = cfg.ServiceVersion
+	// ResourceAttributes is cloned, not merged: this slice is the complete
+	// list. OTEL_RESOURCE_ATTRIBUTES from the environment is read separately
+	// and loses to these entries on a key collision.
 	if cfg.Environment != "" {
 		otelCfg.ResourceAttributes = append(otelCfg.ResourceAttributes,
 			bsotel.AttributekeyValue{Key: "deployment.environment", Value: cfg.Environment},

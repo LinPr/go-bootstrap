@@ -13,10 +13,42 @@ field is assigned directly rather than defaulted, so a zero value turns telemetr
 | `bool` fields (`Enable`, `Pretty`, `LocalTime`, `Compress`, `EnableRuntimeMetrics`) | assigned directly, so `false` always wins |
 | `string`, `int`, `Exporter`, `Logger`, `SamplingRatio`, `IntervalSeconds`, `CardinalityLimit` | `cmp.Or` — an empty/zero value keeps the default |
 | `Headers` | merged key-wise into the defaults |
-| `ResourceAttributes` | replaced wholesale by the caller's slice |
+| `ResourceAttributes` | replaced wholesale by the caller's slice (`slices.Clone`) |
 
-Consequence: to disable a signal, set `Enable: false` explicitly. To change the
-export interval to `0`, you cannot — zero means "keep default".
+Three consequences that bite silently:
+
+1. **To disable a signal, set `Enable: false` explicitly.** Leaving it at the zero
+   value of a `Config{}` disables it by accident; leaving the default enables it.
+2. **Zero cannot mean "off" for the `cmp.Or` fields.** Setting `IntervalSeconds: 0` or
+   `SamplingRatio: 0` keeps the default (30s, 1.0) instead of taking effect. There is
+   no way to express "export every 0 seconds" through this config.
+3. **`ServiceName` and `ServiceVersion` fall back to `"go-bootstrap"` / `"0.0.0"`
+   when empty**, with no error. A service that forgot to load its own name starts fine
+   and reports every signal under `service.name=go-bootstrap`, where it looks like the
+   SDK's own telemetry rather than the service's. Always assert the name is non-empty
+   in `Init`.
+
+### Resource attributes and precedence
+
+`ResourceAttributes` is cloned, not merged: whatever the caller passes is the complete
+list. It is not combined with `DefaultConfig()`'s (empty) list or with
+`OTEL_RESOURCE_ATTRIBUTES`.
+
+Precedence inside `createResource`, highest first:
+
+1. `Config.ServiceName` / `Config.ServiceVersion` (applied last, so they win)
+2. `Config.ResourceAttributes` — duplicates within the slice: **last one wins**
+3. `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SERVICE_NAME` and the other `OTEL_*` resource
+   variables read by `resource.WithFromEnv()`
+
+Verified: with `OTEL_SERVICE_NAME=svc-from-env` and `cfg.ServiceName =
+"svc-from-config"`, the exported resource carries `service.name=svc-from-config`; with
+`OTEL_RESOURCE_ATTRIBUTES=team=from-env` and a config entry for `team`, the config
+value wins.
+
+Note that `OTEL_RESOURCE_ATTRIBUTES` **does** work, even though the OTLP exporter
+settings do not read `OTEL_EXPORTER_OTLP_*` — the resource path uses the SDK's
+`WithFromEnv`, while the exporter addresses come only from `RemoteAddr`.
 
 ## Defaults
 

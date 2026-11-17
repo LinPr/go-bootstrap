@@ -30,13 +30,19 @@ to tell the user what to fix next, not to claim the work is clean.
 3. **Never start from `Config{}`.** A zero-value `Config` has `Enable: false` on every
    signal and silently disables all telemetry. Always start from `DefaultConfig()`.
 4. **Never trust remembered signatures.** Before generating code, confirm the API in
-   the version actually installed:
+   the version actually installed. `go doc` only answers for a module already in
+   `go.mod`, so this runs after the Phase 1 `go get`:
    ```bash
    go doc github.com/LinPr/go-bootstrap/otel
    go doc github.com/LinPr/go-bootstrap/otel/filelog
    ```
-   If that disagrees with `references/api-surface.md`, the installed code wins; say so
-   in the final report so the skill can be updated.
+   Before that point, read the source instead — the path is the `Dir` that
+   `go mod download -json` printed:
+   ```bash
+   sed -n '1,90p' "$DIR/provider.go"
+   ```
+   If either disagrees with `references/api-surface.md`, the installed code wins; say
+   so in the final report so the skill can be updated.
 5. **Alias every import.** These package names collide with upstream packages, so an
    unaliased import will fight `go.opentelemetry.io/otel`, `net/http`,
    `google.golang.org/grpc`, `gin` and `resty`:
@@ -59,57 +65,15 @@ to tell the user what to fix next, not to claim the work is clean.
 ## Context propagation
 
 OpenTelemetry has no ambient state: a span is only parented if the *caller's*
-`context.Context` reaches the instrumentation. That makes the ctx convention part of
-the integration, not a style preference. State it in the plan and apply it
-everywhere.
+`context.Context` reaches the instrumentation. **Read `references/context.md` before
+writing Phase 5 code.** The three rules that break traces when ignored:
 
-### The rule
-
-- **Every function that performs I/O, or calls something that does, takes
-  `ctx context.Context` as its first parameter.** Handlers, service methods,
-  repository methods, clients. The name is always `ctx`, first, never last.
-- **Pass the received ctx down unchanged.** Do not create a new one. Derived contexts
-  are for adding a deadline or cancellation on top of the caller's:
-
-  ```go
-  // good: keeps trace values, adds a timeout for this hop
-  ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-  defer cancel()
-  resp, err := c.rdb.Get(ctx, key).Result()
-  ```
-- **Never call `context.Background()` or `context.TODO()` below `main`** (or the
-  service's `Run` function). Those two calls are exactly how a trace breaks: the span
-  still gets created, but under a fresh trace id, so the request looks untraced.
-  The one legitimate exception is a shutdown path that must outlive the request, and
-  it must be written as `context.WithoutCancel(ctx)` plus a timeout.
-- **Never store a context in a struct field.** A client, repository or handler holds
-  configuration and dependencies, not a request. Store the *client* and take `ctx`
-  per call; a `*gorm.DB` that already carries a context is the same bug in disguise.
-- **`main` owns exactly two contexts**: the startup/handshake context and the
-  long-running run context that is cancelled by `SIGTERM`. Everything else is derived
-  from the request.
-
-### What it looks like per layer
-
-| Layer | Where ctx comes from | Where it goes |
-| --- | --- | --- |
-| `net/http` handler | `r.Context()` | every call, and `bshttp` middleware already put the span in it |
-| gin handler | `c.Request.Context()` | same; do not use `c` as a carrier |
-| gRPC handler | the `ctx` argument | same |
-| service method | first parameter | repository/client methods |
-| gorm | `db.WithContext(ctx)` per call | never at handle construction |
-| redis / mongo | first argument of each command | — |
-| Kafka producer | `ProduceSync(ctx, ...)` | becomes the message headers |
-| Kafka consumer | `PollFetches(ctx)` for the loop | `record.Context` for per-record work |
-| goroutine started from a request | the request ctx, or `context.WithoutCancel` if it must outlive it | copy it into the goroutine, never read it from a closure over a mutable field |
-
-Two corollaries worth writing into the plan:
-
-- A detached goroutine that uses `context.Background()` loses the trace. If the work
-  should still be attributable, use `context.WithoutCancel(ctx)` so the values
-  (including the span context) survive and only cancellation is dropped.
-- A `context.WithValue` chain must not carry a `*gorm.DB`, a client or a logger. The
-  context carries span and baggage, nothing else.
+- every I/O function takes `ctx context.Context` first, and passes the received one
+  down (derive only to add a deadline);
+- no `context.Background()` / `context.TODO()` below `main` — a shutdown path uses
+  `context.WithoutCancel(ctx)` plus a timeout;
+- never store a context in a struct field, including a `*gorm.DB` built with
+  `Session{Context: ...}`.
 
 Gate: before Phase 5 code is written, grep the diff for `context.Background` /
 `context.TODO` inside non-`main` packages and confirm each remaining one is a
@@ -176,13 +140,28 @@ Gate: this prints a `Dir` and no `Error`. Record the resolved `Version`; that is
 pseudo-version to pin. If it reports `requires go >= ...`, you picked the wrong ref —
 go back to the table. Do not answer by raising the service's Go version.
 
+Then add the modules to `go.mod` and confirm their real API. `go mod download` above
+only populated the module cache; nothing in the service can import the package until
+it is required, and `go doc` fails on an unrequired module:
+
+```bash
+go get github.com/LinPr/go-bootstrap/otel@<resolved pseudo-version>
+go get github.com/LinPr/go-bootstrap/http@<resolved pseudo-version>   # only if Phase 2 will use it
+go mod tidy
+go doc github.com/LinPr/go-bootstrap/otel          # now it answers
+```
+
+Gate: `go doc` prints the package. If it still says
+`no required module provides package`, the `go get` used a ref instead of the pinned
+pseudo-version, or ran in the wrong module.
+
 Also pin the upstream instrumentation the recipes use, because their newest releases
 require Go 1.26:
 
-| Service ref | `otelgin`, `otelgrpc`, `otelhttp` |
-| --- | --- |
-| `@main` | `v0.72.0` |
-| `@go-1.23` | `v0.63.0` |
+| Service ref | `otelgin`, `otelgrpc`, `otelhttp` | `otelmongo` |
+| --- | --- | --- |
+| `@main` | `v0.72.0` | `v0.72.0` |
+| `@go-1.23` | `v0.63.0` | `v0.63.0` |
 
 The third-party client instrumentation has its own versions; take them from
 `references/versions.md`, and always confirm with `go doc` after `go get`.
@@ -201,7 +180,10 @@ the plan and make the wrapper reflect it (`Log.Enable`, `Trace.Enable`,
 The conformance report must then state which signals were out of scope — otherwise
 every missing metric looks like a defect.
 
-Then produce one page and wait for confirmation. It must state:
+Then write the plan to **`otel-report/integration-plan.md`** and wait for
+confirmation. Writing it to a file rather than leaving it in the conversation is what
+makes Phase 8 cheap: the report's scope and library table are already decided here, so
+they are copied instead of reconstructed from memory. It must state:
 
 - which signals are enabled, and which exporter each uses
 - which modules will be added, with the exact pseudo-versions
@@ -214,17 +196,26 @@ Then produce one page and wait for confirmation. It must state:
 - what the operator must supply (endpoint, headers, `/metrics` exposure)
 - what is explicitly out of scope
 
+Gate: `otel-report/integration-plan.md` exists and the user has approved it. Creating
+the file is part of the plan; do not start Phase 3 before the approval.
+
 For a first integration, prefer `stdout` exporters for everything. Switching to
 `http`/`grpc` is Phase 6, after the wiring is proven.
 
 ## Phase 3 — Generate the bootstrap wrapper
 
+Before writing it, read `references/config.md`'s "Merge semantics". Three behaviours
+there silently produce wrong code: `bool` fields such as `Enable` are assigned
+directly, the numeric fields treat zero as "keep the default", and an empty
+`ServiceName` falls back to `go-bootstrap` instead of failing.
+
 Copy `templates/otel_bootstrap.go.tmpl` into the service as
 `internal/observability/otel.go` and adapt it. It must:
 
 - start from `bsotel.DefaultConfig()`
-- take service name/version from configuration or build info, never a literal
-- enable only the signals from Phase 2
+- take service name/version from configuration or build info, never a literal, and
+  fail initialization when the name is empty
+- set the three `Enable` fields from Phase 2
 - return a shutdown function that honors a caller-supplied `context`
 - be called exactly once, from `main`, before the server starts
 
@@ -262,8 +253,16 @@ For trace correlation, use `slog.InfoContext(ctx, ...)`. The `ctx` variant is wh
 lets the handler pick up the span context; `slog.Info(...)` cannot, no matter how the
 handler is configured.
 
-Gate: run the service and confirm one log record carrying a non-zero `trace_id` in
-the stdout exporter output.
+Gate: capture one real run and let `scripts/verify_trace.py` assert it, rather than
+reading the output by eye:
+
+```bash
+go run ./cmd/api > /tmp/otel-run.log 2>&1     # trigger one request, then stop it
+python3 scripts/verify_trace.py /tmp/otel-run.log --require-log
+```
+
+It exits non-zero when no record carries a non-zero trace id, which is exactly the
+failure this gate is meant to catch.
 
 ## Phase 5 — Instrument the boundaries
 
@@ -289,8 +288,18 @@ thin `otel.Tracer` wrapper around the client the team already trusts. In both ca
 the report must say the client is instrumented by team-written code, not by this
 skill.
 
-Gate: make one real request end to end and show a server span, a child client span in
-the same trace for every outbound hop, and a log line with the same `trace_id`.
+Gate: make one real request end to end and let the verifier assert the whole path:
+
+```bash
+go run ./cmd/api > /tmp/otel-run.log 2>&1     # trigger one request, then stop it
+python3 scripts/verify_trace.py /tmp/otel-run.log \
+  --require-log --require-server-span --require-client-span
+```
+
+Exit 0 means a server span and a client span share one trace, the spans are linked to
+a parent, and a log record carries that trace id. `shared_server_client_traces=0` is
+the signature of an outbound call that dropped the context; the script prints the
+hint for it.
 
 ## Phase 6 — Switch to a collector
 
@@ -313,6 +322,32 @@ Only after Phase 5 is green:
   without wiring them is not.
 
 Gate: telemetry shows up in the collector, and `/metrics` responds if exposed.
+
+**Then re-run the Phase 4 and Phase 5 gates.** Both were proven with the stdout
+exporter, and switching the exporter is the one change that can silently break
+them: a wrong address drops every record, a `host:port` given to the HTTP exporter
+drops it with a connection error, and headers or TLS misconfiguration can return
+success while the collector discards the batch. Nothing after this point measures
+whether the wiring still works, so the checks have to happen now.
+
+If the collector has no query UI, point the service at the weaver listener from
+Phase 8 and read the spans from its JSON. Otherwise, re-run the verifier against a
+capture taken with the collector exporter configured:
+
+```bash
+python3 scripts/verify_trace.py /tmp/otel-run-collector.log \
+  --require-log --require-server-span --require-client-span
+```
+
+It reads the same JSON shapes either way, so the assertions are identical to Phase 4
+and Phase 5. What changes is only where the records came from.
+
+If the collector has a query UI, use it; if not, point the service at a temporary
+`OTEL_EXPORTER_OTLP_*`-speaking receiver (the weaver listener from Phase 8 works)
+and read the spans there.
+
+Gate: the same assertions that passed in Phase 4 and Phase 5 still pass with the
+collector exporter.
 
 ## Phase 7 — Build and vet
 
@@ -454,8 +489,9 @@ Report:
 
 | File | Read it when |
 | --- | --- |
+| `references/context.md` | before Phase 5 — ctx conventions per layer, and the greps that prove them |
 | `references/versions.md` | choosing a ref, or the Go version check failed |
-| `references/config.md` | choosing exporter/logger/rotate values, or a config field is unclear |
+| `references/config.md` | before Phase 3 — merge semantics, defaults, exporter/rotate fields |
 | `references/capability-matrix.md` | the service is on Go 1.23–1.26.9 |
 | `references/pitfalls.md` | before finishing; these are failure modes seen in practice |
 | `references/api-surface.md` | offline fallback when `go doc` is unavailable |
