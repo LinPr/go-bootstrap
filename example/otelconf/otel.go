@@ -1,8 +1,6 @@
 package otelconf
 
 import (
-	"context"
-	"fmt"
 	"log/slog"
 	"os"
 
@@ -10,13 +8,10 @@ import (
 	"github.com/LinPr/go-bootstrap/otel/handler/slogbaggage"
 )
 
-// Init initializes OpenTelemetry from the parsed configuration. It is called
-// exactly once, from main, before the server or client starts.
-//
-// This is the whole integration: a mechanical mapping onto bsotel.Config, one
-// call to NewOtelProviders, and — when the service asked for it — the baggage
-// wrapper that puts request headers on log records.
-func Init(c *Config) (*bsotel.OtelProviders, error) {
+// ToOtel maps this service's configuration onto the library's Config. It is the
+// whole integration: main calls bsotel.NewOtelProviders with the result, and
+// there is no wrapper of our own in between.
+func (c *Config) ToOtel() *bsotel.Config {
 	o := &c.Observability
 
 	// Start from DefaultConfig: bool fields are assigned directly, so a Config{}
@@ -60,32 +55,34 @@ func Init(c *Config) (*bsotel.OtelProviders, error) {
 
 	// The conformance harness points all three signals at its OTLP listener.
 	// This is the only environment variable either binary reads for exporters.
+	// A real service would let the file win; the example needs one switch that
+	// does not require rewriting config.yaml between runs.
 	if endpoint := os.Getenv("BS_OTEL_ENDPOINT"); endpoint != "" {
 		cfg.Trace.Exporter, cfg.Trace.RemoteAddr = bsotel.ExporterTypeGRPC, endpoint
 		cfg.Metric.Exporter, cfg.Metric.RemoteAddr = bsotel.ExporterTypeGRPC, endpoint
 		cfg.Log.Exporter, cfg.Log.RemoteAddr = bsotel.ExporterTypeGRPC, endpoint
 	}
 
-	providers, err := bsotel.NewOtelProviders(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("initialize otel: %w", err)
-	}
+	return cfg
+}
 
-	// NewOtelProviders installs the slog bridge and calls slog.SetDefault, so
-	// this wrapper has to be applied after it; wrapping first is replaced.
-	// The members are the request headers the service chose to log.
-	if members := o.Log.BaggageMembers; len(members) > 0 {
-		slog.SetDefault(slog.New(
-			slogbaggage.NewBaggageHandler(
-				slog.Default().Handler(),
-				slogbaggage.WithBaggageMembers(members...),
-			),
-		))
+// InitLogging applies the baggage wrapper to the slog bridge. Call it after
+// bsotel.NewOtelProviders: that function calls slog.SetDefault, so wrapping the
+// handler before it runs replaces the wrapper with the bare bridge.
+//
+// It is a no-op when no baggage members are configured — the wrapper is only
+// useful when the service named the request headers it wants on every record.
+func (c *Config) InitLogging() {
+	o := &c.Observability
+	if len(o.Log.BaggageMembers) == 0 || !o.Log.Enable {
+		return
 	}
-
-	slog.InfoContext(context.Background(), "observability initialized",
-		"service", cfg.ServiceName, "version", cfg.ServiceVersion)
-	return providers, nil
+	slog.SetDefault(slog.New(
+		slogbaggage.NewBaggageHandler(
+			slog.Default().Handler(),
+			slogbaggage.WithBaggageMembers(o.Log.BaggageMembers...),
+		),
+	))
 }
 
 // BaggageMembers returns the configured members, for the transports that need

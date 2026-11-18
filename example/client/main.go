@@ -60,10 +60,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	providers, err := otelconf.Init(cfg)
+	providers, err := bsotel.NewOtelProviders(cfg.ToOtel())
 	if err != nil {
-		return err
+		return fmt.Errorf("initialize otel: %w", err)
 	}
+	// After NewOtelProviders, which calls slog.SetDefault: wrapping first is
+	// replaced by the bare bridge.
+	cfg.InitLogging()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
