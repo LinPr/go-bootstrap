@@ -1,6 +1,6 @@
 # go-bootstrap/task
 
-A concurrent task pool for Go, with bounded queues, subpools, task groups and
+A concurrent task pool for Go, with bounded queues, subpools, groups and
 OpenTelemetry metrics.
 
 ## Installation
@@ -16,7 +16,7 @@ go get github.com/LinPr/go-bootstrap/task
   `ErrQueueFull`
 - Values and errors reported per task through `Task` and `ResultTask` handles
 - Subpools that borrow the parent's workers under a tighter limit
-- Task groups that cancel their pending tasks as soon as one fails
+- Groups that cancel their pending tasks as soon as one fails
 - Metrics through `go.opentelemetry.io/otel/metric`
 - Panics are recovered and reported as `ErrPanic` instead of crashing the process
 
@@ -80,7 +80,7 @@ if err := pool.Go(func() { doWork() }); err != nil {
 }
 ```
 
-## Task groups
+## Groups
 
 A group is waited on as a unit. The first failing task cancels the group, so
 tasks that have not started are skipped, while the running ones are allowed to
@@ -99,8 +99,8 @@ if err := group.Wait(); err != nil {
 }
 ```
 
-`ResultTaskGroup` keeps the results indexed by submission order, so the values
-line up with the tasks even though they finish out of order:
+`ResultGroup` keeps the results indexed by submission order, so the values line
+up with the functions even though they finish out of order:
 
 ```go
 group := resultPool.NewGroup()
@@ -135,8 +135,17 @@ skipped instead of executed and the pool stops accepting work.
 pool := task.NewPool(4, task.WithContext(ctx))
 ```
 
-A skipped task reports `ErrContextCanceled`, so a caller can tell "canceled
-before it ran" apart from "returned an error".
+A skipped task reports the pool's cancellation cause, so `Wait` returns
+`context.Canceled` or `context.DeadlineExceeded` rather than a pool-specific
+error. `ErrContextCanceled` never reaches the caller: it is the marker the pool
+uses internally to count the skip in `CanceledTasks` and `task.canceled`
+instead of `FailedTasks`.
+
+```go
+if err := handle.Wait(); errors.Is(err, context.Canceled) {
+    // the task never ran because the pool context was canceled
+}
+```
 
 ## Resizing
 
@@ -196,7 +205,7 @@ checks: `SubmittedTasks`, `SuccessfulTasks`, `FailedTasks`, `CanceledTasks`,
 | ----- | ------- |
 | `ErrQueueFull` | the queue was full and the pool is non-blocking |
 | `ErrPoolStopped` | the pool had stopped or was stopping |
-| `ErrContextCanceled` | the task was skipped because the context was canceled |
+| `ErrContextCanceled` | a task was skipped because the context was canceled; the pool uses it for accounting, so it does not reach a caller |
 | `ErrGroupStopped` | the group was stopped through `Stop` |
 | `ErrPanic` | the task panicked; the panic value is joined into the error |
 
@@ -230,8 +239,8 @@ cd task && go test -race ./...
                                │ push
                                ▼
 ┌───────────────────────────────────────────────────────────────┐
-│ tasks *queue[job]    ring buffer, doubles when full           │
-│   head ─▶ [ job ][ job ][ job ] …                (FIFO)       │
+│ pending *queue[submission]   ring buffer, doubles when full   │
+│   head ─▶ [ sub ][ sub ][ sub ] …                (FIFO)       │
 └──────────────────────────────┬────────────────────────────────┘
                                │ pop
         ┌──────────────────────┼──────────────────────┐
@@ -241,7 +250,7 @@ cd task && go test -race ./...
 │   goroutine   │      │   goroutine   │      │   goroutine   │
 └───────┬───────┘      └───────┬───────┘      └───────┬───────┘
         └──────────────────────┼──────────────────────┘
-                               │ job() error
+                               │ submission() error
                                ▼
 ┌───────────────────────────────────────────────────────────────┐
 │ complete(err)                                                 │
@@ -249,7 +258,7 @@ cd task && go test -race ./...
 │   ErrContextCanceled → canceled++                             │
 │   otherwise          → failed++   (panic → ErrPanic)          │
 └──────────────────────────────┬────────────────────────────────┘
-                               │ resolve(value, err)
+                               │ settle(value, err)
                                ▼
                    ┌───────────────────────┐
                    │ Task / ResultTask     │──▶ Wait() (R, error)
@@ -272,18 +281,18 @@ promotes a new worker so the queue keeps moving.
       │             meterProvider, attributes
       ▼
   ┌──────────────────────────────────┐
-  │ child.tasks   *queue[job]        │  the child owns the limit,
+  │ child.pending *queue[submission] │  the child owns the limit,
   │ maxConcurrency = 4               │  the parent owns the goroutines
   └────────────────┬─────────────────┘
                    │ pop
                    ▼
-     parent.submit(subpoolJob(job))
+     parent.submit(subpoolSubmission(s))
                    │
                    ▼
   ┌────────────────────────────────────────────────────┐
   │ one of the parent's 32 workers                     │
-  │   runs the child job, then hands the next child    │
-  │   job back to the parent instead of holding the    │
+  │   runs the child submission, then hands the next   │
+  │   one back to the parent instead of holding the    │
   │   worker                                           │
   └────────────────────────────────────────────────────┘
 ```
@@ -296,10 +305,10 @@ parent caps the total goroutines. Killing the parent context stops both.
 ```
   group := pool.NewGroup()
     │
-    │  Submit(task) ─▶ pool.submit(groupCore.job(index, task))
+    │  Submit(fn) ─▶ pool.submit(groupCore.submission(index, fn))
     ▼
 ┌───────────────────────────────────────────────────────────────┐
-│ groupCore.job(index, task)                                    │
+│ groupCore.submission(index, fn)                               │
 │   ├─ group ctx canceled ─▶ settle(index, zero, canceled)      │
 │   └─ invokeTask ────────▶ settle(index, value, err)           │
 └──────────────────────────────┬────────────────────────────────┘
@@ -332,11 +341,11 @@ soon as the group is canceled.
 | File | Responsibility |
 | ---- | -------------- |
 | `pool.go` | the pool struct, workers, submit path, `Resize`, `Stop` |
-| `queue.go` | the growable ring buffer behind `tasks` |
+| `queue.go` | the growable ring buffer behind `pending` |
 | `handle.go` | `Task` / `ResultTask` handles on `context.WithCancelCause` |
-| `job.go` | adapts a typed task to the internal `job` closure |
+| `work.go` | `submission`, the queued unit, and its adapters |
 | `result.go` | `ResultPool[R]` |
-| `group.go` | `TaskGroup` / `ResultTaskGroup[R]` |
+| `group.go` | `Group` / `ResultGroup[R]` |
 | `metrics.go` | the OTel counters and observable gauges |
 | `options.go` | the `Option` set |
 | `errors.go` | the exported error values |

@@ -37,7 +37,7 @@ func (q *queue[T]) pop() (v T, ok bool) {
 
 	var zero T
 	v = q.items[q.head]
-	// Drop the reference so a finished job can be garbage collected.
+	// Drop the reference so a finished submission can be garbage collected.
 	q.items[q.head] = zero
 	q.head = (q.head + 1) % len(q.items)
 	q.size--

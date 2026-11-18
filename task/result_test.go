@@ -194,7 +194,7 @@ func TestSubpoolRespectsOwnLimit(t *testing.T) {
 	parent.StopAndWait()
 }
 
-func TestTaskGroupRunsEveryTask(t *testing.T) {
+func TestGroupRunsEveryTask(t *testing.T) {
 	pool := NewPool(8)
 	defer pool.StopAndWait()
 
@@ -214,7 +214,7 @@ func TestTaskGroupRunsEveryTask(t *testing.T) {
 	}
 }
 
-func TestTaskGroupFirstErrorWins(t *testing.T) {
+func TestGroupFirstErrorWins(t *testing.T) {
 	pool := NewPool(1)
 	defer pool.StopAndWait()
 
@@ -234,7 +234,7 @@ func TestTaskGroupFirstErrorWins(t *testing.T) {
 	}
 }
 
-func TestTaskGroupCancellationSkipsPendingTasks(t *testing.T) {
+func TestGroupCancellationSkipsPendingTasks(t *testing.T) {
 	pool := NewPool(1)
 	defer pool.StopAndWait()
 
@@ -260,7 +260,7 @@ func TestTaskGroupCancellationSkipsPendingTasks(t *testing.T) {
 	}
 }
 
-func TestTaskGroupStop(t *testing.T) {
+func TestGroupStop(t *testing.T) {
 	pool := NewPool(1)
 	defer pool.StopAndWait()
 
@@ -300,7 +300,7 @@ func TestTaskGroupStop(t *testing.T) {
 	}
 }
 
-func TestTaskGroupDoneClosesAfterWait(t *testing.T) {
+func TestGroupDoneClosesAfterWait(t *testing.T) {
 	pool := NewPool(4)
 	defer pool.StopAndWait()
 
@@ -314,7 +314,7 @@ func TestTaskGroupDoneClosesAfterWait(t *testing.T) {
 	}
 }
 
-func TestTaskGroupContextCancellation(t *testing.T) {
+func TestGroupContextCancellation(t *testing.T) {
 	pool := NewPool(2)
 	defer pool.StopAndWait()
 
@@ -336,7 +336,7 @@ func TestTaskGroupContextCancellation(t *testing.T) {
 	}
 }
 
-func TestResultTaskGroupPreservesOrder(t *testing.T) {
+func TestResultGroupPreservesOrder(t *testing.T) {
 	pool := NewResultPool[int](8)
 	defer pool.StopAndWait()
 
@@ -367,7 +367,7 @@ func TestResultTaskGroupPreservesOrder(t *testing.T) {
 	}
 }
 
-func TestResultTaskGroupError(t *testing.T) {
+func TestResultGroupError(t *testing.T) {
 	pool := NewResultPool[int](4)
 	defer pool.StopAndWait()
 
@@ -382,7 +382,7 @@ func TestResultTaskGroupError(t *testing.T) {
 	}
 }
 
-func TestResultTaskGroupCanceledSlotKeepsZeroValue(t *testing.T) {
+func TestResultGroupCanceledSlotKeepsZeroValue(t *testing.T) {
 	pool := NewResultPool[int](1)
 	defer pool.StopAndWait()
 

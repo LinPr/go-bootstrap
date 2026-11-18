@@ -113,7 +113,9 @@ func withCancellation() {
 	for _, handle := range handles {
 		value, err := handle.Wait()
 		switch {
-		case errors.Is(err, task.ErrContextCanceled), errors.Is(err, context.DeadlineExceeded):
+			// A skipped task reports the pool context's own cause, not a
+			// pool-specific error.
+			case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			canceled++
 		case err != nil:
 			slog.Error("task failed", "err", err)

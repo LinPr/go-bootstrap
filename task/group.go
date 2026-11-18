@@ -7,16 +7,16 @@ import (
 	"sync/atomic"
 )
 
-// TaskGroup is a set of tasks waited on together.
+// Group is a set of functions waited on together.
 //
 // The first task that fails cancels the group, so tasks that have not started yet
 // are skipped. Tasks already running are allowed to finish.
-type TaskGroup interface {
+type Group interface {
 	// Submit adds tasks to the group.
-	Submit(tasks ...func()) TaskGroup
+	Submit(fns ...func()) Group
 
 	// SubmitErr adds tasks that can fail to the group.
-	SubmitErr(tasks ...func() error) TaskGroup
+	SubmitErr(fns ...func() error) Group
 
 	// Wait blocks until every submitted task settled and returns the first error
 	// encountered.
@@ -34,13 +34,13 @@ type TaskGroup interface {
 	Context() context.Context
 }
 
-// ResultTaskGroup is a TaskGroup whose tasks return a value.
-type ResultTaskGroup[R any] interface {
+// ResultGroup is a Group whose tasks return a value.
+type ResultGroup[R any] interface {
 	// Submit adds tasks to the group.
-	Submit(tasks ...func() R) ResultTaskGroup[R]
+	Submit(fns ...func() R) ResultGroup[R]
 
 	// SubmitErr adds tasks that can fail to the group.
-	SubmitErr(tasks ...func() (R, error)) ResultTaskGroup[R]
+	SubmitErr(fns ...func() (R, error)) ResultGroup[R]
 
 	// Wait blocks until every submitted task settled and returns the values in
 	// submission order. A task that produced no value leaves the zero value.
@@ -141,12 +141,12 @@ func (g *groupCore[R]) waitUntilSettledOrCanceled(count int) {
 	}
 }
 
-// submit queues one job per task, keeping each result in its slot.
-func (g *groupCore[R]) submit(tasks []func() (R, error)) {
-	for _, task := range tasks {
+// submit queues one submission per function, keeping each result in its slot.
+func (g *groupCore[R]) submit(fns []func() (R, error)) {
+	for _, fn := range fns {
 		index := int(g.nextIndex.Add(1) - 1)
 
-		err := g.pool.submit(g.job(index, task), g.pool.nonBlocking)
+		err := g.pool.submit(g.submission(index, fn), g.pool.nonBlocking)
 		if err != nil {
 			// The task never ran, so its slot has to settle here.
 			g.settle(index, *new(R), err)
@@ -154,8 +154,8 @@ func (g *groupCore[R]) submit(tasks []func() (R, error)) {
 	}
 }
 
-// job builds the queued unit of work for one group task.
-func (g *groupCore[R]) job(index int, task func() (R, error)) job {
+// submission builds the queued unit of work for one group task.
+func (g *groupCore[R]) submission(index int, fn func() (R, error)) submission {
 	return func() error {
 		if err := g.ctx.Err(); err != nil {
 			// The group already stopped, so the task is skipped instead of run.
@@ -165,7 +165,7 @@ func (g *groupCore[R]) job(index int, task func() (R, error)) job {
 			return err
 		}
 
-		value, err := invokeTask(g.pool.panicRecovery, task)
+		value, err := invokeTask(g.pool.panicRecovery, fn)
 		g.settle(index, value, err)
 
 		return err
@@ -220,25 +220,25 @@ func isCancellation(err error) bool {
 		errors.Is(err, ErrGroupStopped)
 }
 
-// taskGroup adapts the core to the error-only group interface.
-type taskGroup struct {
+// group adapts the core to the error-only group interface.
+type group struct {
 	*groupCore[struct{}]
 }
 
 // Submit adds tasks to the group.
-func (g *taskGroup) Submit(tasks ...func()) TaskGroup {
-	g.groupCore.submit(wrapTasks(tasks))
+func (g *group) Submit(fns ...func()) Group {
+	g.groupCore.submit(wrapPlain(fns))
 	return g
 }
 
 // SubmitErr adds fallible tasks to the group.
-func (g *taskGroup) SubmitErr(tasks ...func() error) TaskGroup {
-	g.groupCore.submit(wrapTasksError(tasks))
+func (g *group) SubmitErr(fns ...func() error) Group {
+	g.groupCore.submit(wrapFallible(fns))
 	return g
 }
 
 // Wait blocks until every submitted task settled.
-func (g *taskGroup) Wait() error {
+func (g *group) Wait() error {
 	g.groupCore.waitFor(int(g.nextIndex.Load()))
 
 	return g.err()
@@ -246,7 +246,7 @@ func (g *taskGroup) Wait() error {
 
 // Done is closed once every task submitted so far settled or the group was
 // canceled.
-func (g *taskGroup) Done() <-chan struct{} {
+func (g *group) Done() <-chan struct{} {
 	done := make(chan struct{})
 
 	go func() {
@@ -258,17 +258,17 @@ func (g *taskGroup) Done() <-chan struct{} {
 	return done
 }
 
-// resultTaskGroup adapts the core to the result-returning group interface.
-type resultTaskGroup[R any] struct {
+// resultGroup adapts the core to the result-returning group interface.
+type resultGroup[R any] struct {
 	*groupCore[R]
 }
 
 // Submit adds tasks to the group.
-func (g *resultTaskGroup[R]) Submit(tasks ...func() R) ResultTaskGroup[R] {
-	wrapped := make([]func() (R, error), len(tasks))
-	for i, task := range tasks {
+func (g *resultGroup[R]) Submit(fns ...func() R) ResultGroup[R] {
+	wrapped := make([]func() (R, error), len(fns))
+	for i, fn := range fns {
 		wrapped[i] = func() (R, error) {
-			return task(), nil
+			return fn(), nil
 		}
 	}
 
@@ -277,14 +277,14 @@ func (g *resultTaskGroup[R]) Submit(tasks ...func() R) ResultTaskGroup[R] {
 }
 
 // SubmitErr adds fallible tasks to the group.
-func (g *resultTaskGroup[R]) SubmitErr(tasks ...func() (R, error)) ResultTaskGroup[R] {
-	g.groupCore.submit(tasks)
+func (g *resultGroup[R]) SubmitErr(fns ...func() (R, error)) ResultGroup[R] {
+	g.groupCore.submit(fns)
 	return g
 }
 
 // Wait blocks until every submitted task settled and returns the values in
 // submission order.
-func (g *resultTaskGroup[R]) Wait() ([]R, error) {
+func (g *resultGroup[R]) Wait() ([]R, error) {
 	results := g.groupCore.waitFor(int(g.nextIndex.Load()))
 
 	return results, g.err()
@@ -292,7 +292,7 @@ func (g *resultTaskGroup[R]) Wait() ([]R, error) {
 
 // Done is closed once every task submitted so far settled or the group was
 // canceled.
-func (g *resultTaskGroup[R]) Done() <-chan struct{} {
+func (g *resultGroup[R]) Done() <-chan struct{} {
 	done := make(chan struct{})
 
 	go func() {
@@ -304,12 +304,12 @@ func (g *resultTaskGroup[R]) Done() <-chan struct{} {
 	return done
 }
 
-// wrapTasks adapts plain tasks to the form groups queue.
-func wrapTasks(tasks []func()) []func() (struct{}, error) {
-	wrapped := make([]func() (struct{}, error), len(tasks))
-	for i, task := range tasks {
+// wrapPlain adapts plain functions to the form groups queue.
+func wrapPlain(fns []func()) []func() (struct{}, error) {
+	wrapped := make([]func() (struct{}, error), len(fns))
+	for i, fn := range fns {
 		wrapped[i] = func() (struct{}, error) {
-			task()
+			fn()
 			return struct{}{}, nil
 		}
 	}
@@ -317,24 +317,24 @@ func wrapTasks(tasks []func()) []func() (struct{}, error) {
 	return wrapped
 }
 
-// wrapTasksError adapts fallible tasks to the form groups queue.
-func wrapTasksError(tasks []func() error) []func() (struct{}, error) {
-	wrapped := make([]func() (struct{}, error), len(tasks))
-	for i, task := range tasks {
+// wrapFallible adapts fallible functions to the form groups queue.
+func wrapFallible(fns []func() error) []func() (struct{}, error) {
+	wrapped := make([]func() (struct{}, error), len(fns))
+	for i, fn := range fns {
 		wrapped[i] = func() (struct{}, error) {
-			return struct{}{}, task()
+			return struct{}{}, fn()
 		}
 	}
 
 	return wrapped
 }
 
-// newTaskGroup creates a group of error-only tasks.
-func newTaskGroup(p *pool, ctx context.Context) TaskGroup {
-	return &taskGroup{newGroupCore[struct{}](p, ctx)}
+// newGroup creates a group of error-only tasks.
+func newGroup(p *pool, ctx context.Context) Group {
+	return &group{newGroupCore[struct{}](p, ctx)}
 }
 
-// newResultTaskGroup creates a group of tasks that return a value.
-func newResultTaskGroup[R any](p *pool, ctx context.Context) ResultTaskGroup[R] {
-	return &resultTaskGroup[R]{newGroupCore[R](p, ctx)}
+// newResultGroup creates a group of tasks that return a value.
+func newResultGroup[R any](p *pool, ctx context.Context) ResultGroup[R] {
+	return &resultGroup[R]{newGroupCore[R](p, ctx)}
 }

@@ -4,23 +4,23 @@ package task
 // the queue never rejects a submission: Submit grows the worker count on demand.
 var defaultPool = newPool(0, nil)
 
-// Submit runs task on the shared default pool and reports its outcome.
-func Submit(task func()) Task {
-	return defaultPool.Submit(task)
+// Submit runs fn on the shared default pool and reports its outcome.
+func Submit(fn func()) Task {
+	return defaultPool.Submit(fn)
 }
 
-// SubmitErr runs task on the shared default pool and reports its error.
-func SubmitErr(task func() error) Task {
-	return defaultPool.SubmitErr(task)
+// SubmitErr runs fn on the shared default pool and reports its error.
+func SubmitErr(fn func() error) Task {
+	return defaultPool.SubmitErr(fn)
 }
 
-// Go submits task to the shared default pool, discarding its outcome.
-func Go(task func()) error {
-	return defaultPool.Go(task)
+// Go submits fn to the shared default pool, discarding its outcome.
+func Go(fn func()) error {
+	return defaultPool.Go(fn)
 }
 
 // NewGroup creates a task group on the shared default pool.
-func NewGroup() TaskGroup {
+func NewGroup() Group {
 	return defaultPool.NewGroup()
 }
 

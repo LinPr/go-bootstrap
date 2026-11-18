@@ -8,27 +8,27 @@ import (
 type ResultPool[R any] interface {
 	BasePool
 
-	// Submit runs task and reports its value through the returned handle.
-	Submit(task func() R) ResultTask[R]
+	// Submit runs fn, reporting its value through the returned handle.
+	Submit(fn func() R) ResultTask[R]
 
 	// SubmitErr is Submit for a task that can fail.
-	SubmitErr(task func() (R, error)) ResultTask[R]
+	SubmitErr(fn func() (R, error)) ResultTask[R]
 
 	// TrySubmit never blocks: it reports false when the task was not accepted.
-	TrySubmit(task func() R) (ResultTask[R], bool)
+	TrySubmit(fn func() R) (ResultTask[R], bool)
 
 	// TrySubmitErr never blocks: it reports false when the task was not accepted.
-	TrySubmitErr(task func() (R, error)) (ResultTask[R], bool)
+	TrySubmitErr(fn func() (R, error)) (ResultTask[R], bool)
 
 	// NewSubpool creates a pool whose tasks run on this pool's workers, limited
 	// to its own maxConcurrency.
 	NewSubpool(maxConcurrency int, options ...Option) ResultPool[R]
 
 	// NewGroup creates a group of tasks that is waited on as a unit.
-	NewGroup() ResultTaskGroup[R]
+	NewGroup() ResultGroup[R]
 
 	// NewGroupContext creates a group bound to ctx instead of the pool context.
-	NewGroupContext(ctx context.Context) ResultTaskGroup[R]
+	NewGroupContext(ctx context.Context) ResultGroup[R]
 }
 
 // resultPool adds the result-returning surface to a pool.
@@ -36,31 +36,31 @@ type resultPool[R any] struct {
 	*pool
 }
 
-// Submit runs task and reports its value through the returned handle.
-func (p *resultPool[R]) Submit(task func() R) ResultTask[R] {
-	handle, _ := p.submitResult(func() (R, error) {
-		return task(), nil
+// Submit runs fn and reports its value through the returned handle.
+func (p *resultPool[R]) Submit(fn func() R) ResultTask[R] {
+	task, _ := p.submitResult(func() (R, error) {
+		return fn(), nil
 	}, p.nonBlocking)
 
-	return handle
+	return task
 }
 
-// SubmitErr runs task and reports its value through the returned handle.
-func (p *resultPool[R]) SubmitErr(task func() (R, error)) ResultTask[R] {
-	handle, _ := p.submitResult(task, p.nonBlocking)
-	return handle
+// SubmitErr runs fn and reports its value through the returned handle.
+func (p *resultPool[R]) SubmitErr(fn func() (R, error)) ResultTask[R] {
+	task, _ := p.submitResult(fn, p.nonBlocking)
+	return task
 }
 
 // TrySubmit is Submit without waiting for room in the queue.
-func (p *resultPool[R]) TrySubmit(task func() R) (ResultTask[R], bool) {
+func (p *resultPool[R]) TrySubmit(fn func() R) (ResultTask[R], bool) {
 	return p.submitResult(func() (R, error) {
-		return task(), nil
+		return fn(), nil
 	}, true)
 }
 
 // TrySubmitErr is SubmitErr without waiting for room in the queue.
-func (p *resultPool[R]) TrySubmitErr(task func() (R, error)) (ResultTask[R], bool) {
-	return p.submitResult(task, true)
+func (p *resultPool[R]) TrySubmitErr(fn func() (R, error)) (ResultTask[R], bool) {
+	return p.submitResult(fn, true)
 }
 
 // NewSubpool creates a pool that borrows this pool's workers.
@@ -69,36 +69,31 @@ func (p *resultPool[R]) NewSubpool(maxConcurrency int, options ...Option) Result
 }
 
 // NewGroup creates a result group bound to the pool context.
-func (p *resultPool[R]) NewGroup() ResultTaskGroup[R] {
-	return newResultTaskGroup[R](p.pool, p.ctx)
+func (p *resultPool[R]) NewGroup() ResultGroup[R] {
+	return newResultGroup[R](p.pool, p.ctx)
 }
 
 // NewGroupContext creates a result group bound to ctx.
-func (p *resultPool[R]) NewGroupContext(ctx context.Context) ResultTaskGroup[R] {
-	return newResultTaskGroup[R](p.pool, ctx)
+func (p *resultPool[R]) NewGroupContext(ctx context.Context) ResultGroup[R] {
+	return newResultGroup[R](p.pool, ctx)
 }
 
-// submitResult wraps task in a handle, then submits it.
-func (p *resultPool[R]) submitResult(task func() (R, error), nonBlocking bool) (ResultTask[R], bool) {
+// submitResult wraps fn in a handle, then submits it.
+func (p *resultPool[R]) submitResult(fn func() (R, error), nonBlocking bool) (ResultTask[R], bool) {
 	if p.Stopped() {
-		handle, resolve := newResultTask[R](p.ctx)
-
-		var zero R
-		resolve(zero, ErrPoolStopped)
-
-		return handle, false
+		return valueHandle[R]{stoppedHandle[R]()}, false
 	}
 
-	handle, resolve := newResultTask[R](p.ctx)
+	task, settle := newResultTask[R](p.ctx)
 
-	if err := p.pool.submit(newJob(p.pool, task, resolve), nonBlocking); err != nil {
+	if err := p.pool.submit(newSubmission(p.pool, fn, settle), nonBlocking); err != nil {
 		var zero R
-		resolve(zero, err)
+		settle(zero, err)
 
-		return handle, false
+		return task, false
 	}
 
-	return handle, true
+	return task, true
 }
 
 // NewResultPool creates a pool whose tasks return a value, running at most

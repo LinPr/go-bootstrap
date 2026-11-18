@@ -166,8 +166,9 @@ should own its pool so the concurrency limit and metrics attributes are explicit
 ## Runnable example
 
 `example/taskpool` in the repository shows a bounded fan-out with per-task
-handles, a run whose context expires (the skipped tasks report
-`ErrContextCanceled`), and a group whose results come back in submission order:
+handles, a run whose context expires (the skipped tasks report the context's own
+`context.Canceled` / `context.DeadlineExceeded`, never `ErrContextCanceled`),
+and a group whose results come back in submission order:
 
 ```bash
 cd example && go run ./taskpool

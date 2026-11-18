@@ -95,34 +95,30 @@ type Pool interface {
 
 	// Go submits a task and discards its outcome, reporting only whether the
 	// submission was accepted.
-	Go(task func()) error
+	Go(fn func()) error
 
-	// Submit runs task, reporting its outcome through the returned handle.
-	Submit(task func()) Task
+	// Submit runs fn, reporting its outcome through the returned handle.
+	Submit(fn func()) Task
 
 	// SubmitErr is Submit for a task that can fail.
-	SubmitErr(task func() error) Task
+	SubmitErr(fn func() error) Task
 
 	// TrySubmit never blocks: it reports false when the task was not accepted.
-	TrySubmit(task func()) (Task, bool)
+	TrySubmit(fn func()) (Task, bool)
 
 	// TrySubmitErr never blocks: it reports false when the task was not accepted.
-	TrySubmitErr(task func() error) (Task, bool)
+	TrySubmitErr(fn func() error) (Task, bool)
 
 	// NewSubpool creates a pool whose tasks run on this pool's workers, limited
 	// to its own maxConcurrency.
 	NewSubpool(maxConcurrency int, options ...Option) Pool
 
 	// NewGroup creates a group of tasks that is waited on as a unit.
-	NewGroup() TaskGroup
+	NewGroup() Group
 
 	// NewGroupContext creates a group bound to ctx instead of the pool context.
-	NewGroupContext(ctx context.Context) TaskGroup
+	NewGroupContext(ctx context.Context) Group
 }
-
-// job is a queued unit of work. It reports how the task ended so the worker can
-// account for it.
-type job func() error
 
 // pool is the state shared by Pool and ResultPool.
 type pool struct {
@@ -138,7 +134,7 @@ type pool struct {
 	workerCount    atomic.Int64
 	workerWG       sync.WaitGroup
 	submitWaiters  chan struct{}
-	tasks          *queue[job]
+	pending        *queue[submission]
 	stopped        chan struct{}
 	stopOnce       sync.Once
 
@@ -196,7 +192,7 @@ func (p *pool) WaitingTasks() uint64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	return uint64(p.tasks.len())
+	return uint64(p.pending.len())
 }
 
 // FailedTasks returns the number of tasks that failed.
@@ -237,7 +233,7 @@ func (p *pool) Resize(maxConcurrency int) {
 
 	// After a shrink the workers of the previous limit keep running until their
 	// task ends, so only the difference is added, capped by the waiting work.
-	newWorkers := min(maxConcurrency-int(p.workerCount.Load()), p.tasks.len())
+	newWorkers := min(maxConcurrency-int(p.workerCount.Load()), p.pending.len())
 
 	p.maxConcurrency = maxConcurrency
 
@@ -254,30 +250,30 @@ func (p *pool) Resize(maxConcurrency int) {
 }
 
 // Go submits a task whose outcome is discarded.
-func (p *pool) Go(task func()) error {
-	return p.submit(errorJob(p, task, nil), p.nonBlocking)
+func (p *pool) Go(fn func()) error {
+	return p.submit(plainSubmission(p, fn, nil), p.nonBlocking)
 }
 
-// Submit runs task and returns a handle to its outcome.
-func (p *pool) Submit(task func()) Task {
-	handle, _ := p.submitTask(task, p.nonBlocking)
-	return handle
+// Submit runs fn and returns a handle to its outcome.
+func (p *pool) Submit(fn func()) Task {
+	task, _ := p.submitPlain(fn, p.nonBlocking)
+	return task
 }
 
-// SubmitErr runs task and returns a handle to its error.
-func (p *pool) SubmitErr(task func() error) Task {
-	handle, _ := p.submitFailure(task, p.nonBlocking)
-	return handle
+// SubmitErr runs fn and returns a handle to its error.
+func (p *pool) SubmitErr(fn func() error) Task {
+	task, _ := p.submitFallible(fn, p.nonBlocking)
+	return task
 }
 
 // TrySubmit is Submit without waiting for room in the queue.
-func (p *pool) TrySubmit(task func()) (Task, bool) {
-	return p.submitTask(task, true)
+func (p *pool) TrySubmit(fn func()) (Task, bool) {
+	return p.submitPlain(fn, true)
 }
 
 // TrySubmitErr is SubmitErr without waiting for room in the queue.
-func (p *pool) TrySubmitErr(task func() error) (Task, bool) {
-	return p.submitFailure(task, true)
+func (p *pool) TrySubmitErr(fn func() error) (Task, bool) {
+	return p.submitFallible(fn, true)
 }
 
 // NewSubpool creates a pool that borrows this pool's workers.
@@ -286,57 +282,49 @@ func (p *pool) NewSubpool(maxConcurrency int, options ...Option) Pool {
 }
 
 // NewGroup creates a task group bound to the pool context.
-func (p *pool) NewGroup() TaskGroup {
-	return newTaskGroup(p, p.ctx)
+func (p *pool) NewGroup() Group {
+	return newGroup(p, p.ctx)
 }
 
 // NewGroupContext creates a task group bound to ctx.
-func (p *pool) NewGroupContext(ctx context.Context) TaskGroup {
-	return newTaskGroup(p, ctx)
+func (p *pool) NewGroupContext(ctx context.Context) Group {
+	return newGroup(p, ctx)
 }
 
-// submitTask wraps task in a handle, then submits it.
-func (p *pool) submitTask(task func(), nonBlocking bool) (Task, bool) {
+// submitPlain wraps a function that reports nothing in a handle, then submits it.
+func (p *pool) submitPlain(fn func(), nonBlocking bool) (Task, bool) {
+	return p.submitFallible(func() error {
+		fn()
+		return nil
+	}, nonBlocking)
+}
+
+// submitFallible wraps a fallible function in a handle, then submits it.
+func (p *pool) submitFallible(fn func() error, nonBlocking bool) (Task, bool) {
 	if p.Stopped() {
 		return stoppedTask, false
 	}
 
-	handle, resolve := newTask(p.ctx)
+	task, settle := newTask(p.ctx)
 
-	if err := p.submit(errorJob(p, task, resolve), nonBlocking); err != nil {
-		resolve(err)
-		return handle, false
+	if err := p.submit(fallibleSubmission(p, fn, settle), nonBlocking); err != nil {
+		settle(err)
+		return task, false
 	}
 
-	return handle, true
+	return task, true
 }
 
-// submitFailure is submitTask for a task that reports its own error.
-func (p *pool) submitFailure(task func() error, nonBlocking bool) (Task, bool) {
-	if p.Stopped() {
-		return stoppedTask, false
-	}
-
-	handle, resolve := newTask(p.ctx)
-
-	if err := p.submit(failureJob(p, task, resolve), nonBlocking); err != nil {
-		resolve(err)
-		return handle, false
-	}
-
-	return handle, true
-}
-
-// submit accounts for a submission and enqueues its job.
-func (p *pool) submit(job job, nonBlocking bool) error {
+// submit accounts for a submission and enqueues it.
+func (p *pool) submit(s submission, nonBlocking bool) error {
 	p.submitted.Add(1)
 	p.metrics.add(p.ctx, p.metrics.submitted)
 
 	var err error
 	if nonBlocking {
-		err = p.trySubmit(job)
+		err = p.trySubmit(s)
 	} else {
-		err = p.blockingSubmit(job)
+		err = p.blockingSubmit(s)
 	}
 
 	if err != nil {
@@ -347,11 +335,11 @@ func (p *pool) submit(job job, nonBlocking bool) error {
 	return err
 }
 
-// blockingSubmit retries until the job is queued, the pool stops, or its
+// blockingSubmit retries until the submission is queued, the pool stops, or its
 // context is canceled.
-func (p *pool) blockingSubmit(job job) error {
+func (p *pool) blockingSubmit(s submission) error {
 	for {
-		err := p.trySubmit(job)
+		err := p.trySubmit(s)
 		if !errors.Is(err, ErrQueueFull) {
 			return err
 		}
@@ -366,8 +354,8 @@ func (p *pool) blockingSubmit(job job) error {
 	}
 }
 
-// trySubmit queues job, launching a worker when one is available.
-func (p *pool) trySubmit(job job) error {
+// trySubmit queues s, launching a worker when one is available.
+func (p *pool) trySubmit(s submission) error {
 	p.mu.Lock()
 
 	// Checked under the mutex so the stop path cannot start waiting on
@@ -377,7 +365,7 @@ func (p *pool) trySubmit(job job) error {
 		return ErrPoolStopped
 	}
 
-	queued := p.tasks.len()
+	queued := p.pending.len()
 	queueEnabled := p.queueSize != 0
 
 	if queueEnabled && queued >= p.queueSize {
@@ -393,7 +381,7 @@ func (p *pool) trySubmit(job job) error {
 			return ErrQueueFull
 		}
 
-		p.tasks.push(job)
+		p.pending.push(s)
 		p.mu.Unlock()
 
 		return nil
@@ -403,15 +391,15 @@ func (p *pool) trySubmit(job job) error {
 	p.workerWG.Add(1)
 
 	if queued > 0 {
-		// Keep FIFO order: the new job goes to the back of the queue and the
-		// worker starts with the oldest one.
-		p.tasks.push(job)
-		job, _ = p.tasks.pop()
+		// Keep FIFO order: the new submission goes to the back of the queue and
+		// the worker starts with the oldest one.
+		p.pending.push(s)
+		s, _ = p.pending.pop()
 	}
 
 	p.mu.Unlock()
 
-	p.launchWorker(job)
+	p.launchWorker(s)
 
 	// One slot was just consumed, but the queue may still have room, so wake
 	// another submitter.
@@ -420,22 +408,22 @@ func (p *pool) trySubmit(job job) error {
 	return nil
 }
 
-// launchWorker starts a worker for job, directly or through the parent pool when
+// launchWorker starts a worker for s, directly or through the parent pool when
 // this is a subpool.
-func (p *pool) launchWorker(job job) {
+func (p *pool) launchWorker(s submission) {
 	if p.parent == nil {
-		go p.worker(job)
+		go p.worker(s)
 		return
 	}
 
 	// A subpool owns no goroutines: it hands the task to a parent worker, which
 	// then chains the next queued task through the parent as well.
-	_ = p.parent.submit(p.subpoolJob(job), p.nonBlocking)
+	_ = p.parent.submit(p.subpoolSubmission(s), p.nonBlocking)
 }
 
 // worker drains the queue until it is empty or the pool shrank below the
 // current worker count.
-func (p *pool) worker(job job) {
+func (p *pool) worker(s submission) {
 	exitedNormally := false
 
 	defer func() {
@@ -447,7 +435,7 @@ func (p *pool) worker(job job) {
 		// lost task and replace the worker to keep the queue moving.
 		p.complete(errAbnormalExit)
 
-		next, err := p.readTask()
+		next, err := p.readSubmission()
 		if err != nil {
 			return
 		}
@@ -457,23 +445,23 @@ func (p *pool) worker(job job) {
 	}()
 
 	for {
-		if job != nil {
-			p.complete(job())
+		if s != nil {
+			p.complete(s())
 		}
 
-		next, err := p.readTask()
+		next, err := p.readSubmission()
 		if err != nil {
 			exitedNormally = true
 			return
 		}
 
-		job = next
+		s = next
 	}
 }
 
-// subpoolJob runs one subpool task on a parent worker, then continues with the
-// next queued task by submitting it to the parent again.
-func (p *pool) subpoolJob(job job) job {
+// subpoolSubmission runs one subpool task on a parent worker, then continues
+// with the next queued task by submitting it to the parent again.
+func (p *pool) subpoolSubmission(s submission) submission {
 	return func() (err error) {
 		exitedNormally := false
 
@@ -484,24 +472,24 @@ func (p *pool) subpoolJob(job job) job {
 
 			p.complete(errAbnormalExit)
 
-			if next, readErr := p.readTask(); readErr == nil {
+			if next, readErr := p.readSubmission(); readErr == nil {
 				p.launchWorker(next)
 			}
 		}()
 
-		if job != nil {
-			p.complete(job())
+		if s != nil {
+			p.complete(s())
 		}
 
 		exitedNormally = true
 
 		for {
-			next, readErr := p.readTask()
+			next, readErr := p.readSubmission()
 			if readErr != nil {
 				return nil
 			}
 
-			if err := p.parent.submit(p.subpoolJob(next), p.nonBlocking); err == nil {
+			if err := p.parent.submit(p.subpoolSubmission(next), p.nonBlocking); err == nil {
 				return nil
 			}
 
@@ -513,11 +501,11 @@ func (p *pool) subpoolJob(job job) job {
 	}
 }
 
-// readTask hands the next queued job to the calling worker.
-func (p *pool) readTask() (job, error) {
+// readSubmission hands the next queued submission to the calling worker.
+func (p *pool) readSubmission() (submission, error) {
 	p.mu.Lock()
 
-	if p.tasks.len() == 0 {
+	if p.pending.len() == 0 {
 		p.retireWorker()
 		p.mu.Unlock()
 		p.notifySubmitWaiter()
@@ -533,7 +521,7 @@ func (p *pool) readTask() (job, error) {
 		return nil, errMaxConcurrencyKept
 	}
 
-	next, _ := p.tasks.pop()
+	next, _ := p.pending.pop()
 	p.mu.Unlock()
 
 	p.notifySubmitWaiter()
@@ -655,7 +643,7 @@ func newPool(maxConcurrency int, parent *pool, options ...Option) *pool {
 		panicRecovery:  true,
 		queueSize:      DefaultQueueSize,
 		submitWaiters:  make(chan struct{}, 1),
-		tasks:          newQueue[job](),
+		pending:        newQueue[submission](),
 		stopped:        make(chan struct{}),
 		meterProvider:  otel.GetMeterProvider(),
 		maxConcurrency: maxConcurrency,
