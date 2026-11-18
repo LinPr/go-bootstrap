@@ -14,9 +14,11 @@ package observability
 
 import (
 	"fmt"
+	"log/slog"
 	"time"
 
 	bsotel "github.com/LinPr/go-bootstrap/otel"
+	"github.com/LinPr/go-bootstrap/otel/handler/slogbaggage"
 )
 
 // Settings are the observability values the service supplies at startup.
@@ -154,6 +156,24 @@ func (s *Settings) ToOtel() *bsotel.Config {
 	}
 
 	return cfg
+}
+
+// InitLogging applies the baggage wrapper to the slog bridge. Call it after
+// bsotel.NewOtelProviders: that function calls slog.SetDefault, so wrapping the
+// handler before it runs replaces the wrapper with the bare bridge.
+//
+// It is a no-op when no baggage members are configured — the wrapper is only
+// useful when the service named the request headers it wants on every record.
+func (s *Settings) InitLogging() {
+	if len(s.BaggageMembers) == 0 || !s.Log.Enable {
+		return
+	}
+	slog.SetDefault(slog.New(
+		slogbaggage.NewBaggageHandler(
+			slog.Default().Handler(),
+			slogbaggage.WithBaggageMembers(s.BaggageMembers...),
+		),
+	))
 }
 
 // ShutdownTimeout bounds the flush when the service stops. Batched exports need

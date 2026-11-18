@@ -1,0 +1,134 @@
+# Conformance check with weaver
+
+`weaver` (OpenTelemetry's semantic-convention toolchain) listens as an OTLP
+receiver, compares every span, metric and log it receives against the semantic
+conventions registry, and reports each deviation. Read this file in Phase 8.
+
+## Install weaver
+
+Use the musl static build. The glibc build needs a newer libc than most
+workstations have and fails with `GLIBC_2.39 not found`.
+
+```bash
+VERSION=0.28.0
+curl -fsSL -o /tmp/weaver.tar.xz \
+  "https://github.com/open-telemetry/weaver/releases/download/v${VERSION}/weaver-x86_64-unknown-linux-musl.tar.xz"
+tar -xJf /tmp/weaver.tar.xz -C /tmp
+mkdir -p ~/.local/bin
+install -m 0755 "/tmp/weaver-x86_64-unknown-linux-musl/weaver" ~/.local/bin/weaver
+weaver --version
+```
+
+The archive is `.tar.xz`, not `.tar.gz`, and it unpacks into a directory named
+after the target triple, so the binary is not at `/tmp/weaver`. Verified against
+the v0.28.0 release assets. Do not leave the binary in `/tmp`: it is cleaned and
+disappears mid-run.
+
+## Run the check
+
+`scripts/weaver_check.sh` does the whole sequence — start weaver, wait for
+readiness, run the service against it, stop, convert to Markdown:
+
+```bash
+bash scripts/weaver_check.sh -c '<command that starts the service>' -o ./otel-report
+```
+
+It exports `BS_OTEL_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and `OTEL_EXPORTER_OTLP_INSECURE=true` to the
+service. The service has to read at least one of them — the generated wrapper and
+`example/otelconf` read `BS_OTEL_ENDPOINT`; a service that reads none keeps the
+exporters from its file, exports to stdout, and the harness correctly reports
+that it measured nothing. Pass `-d` to change the inactivity timeout, `-p` to move
+the OTLP port (the admin port follows at `-p + 3`).
+
+Exit status: `0` report produced, `1` the harness failed **or the service exited
+non-zero or emitted no telemetry**, `2` violations found and the report still
+exists. Treat `2` as data, not failure — a non-conformant service still gets a
+report. Treat `1` as "the measurement did not happen": weaver renders zero
+telemetry as "No findings", which is why the script checks the entity count.
+
+If the script cannot be used (the service needs a database, several processes, or
+a container), run the pieces by hand:
+
+```bash
+weaver registry live-check --otlp-grpc-port 14317 --admin-port 14320 \
+  --inactivity-timeout 30 --format json --no-stream --output ./otel-report
+# in another terminal, run the service with the OTLP endpoint pointing at 14317
+curl -X POST http://127.0.0.1:14320/stop
+python3 scripts/conformance_report.py ./otel-report/live_check.json \
+  -o ./otel-report/otel-conformance-report.md
+```
+
+## When weaver cannot run at all
+
+Some environments cannot download a binary, cannot clone the registry from
+GitHub, or cannot run the service long enough to be measured. That is a real
+outcome, and the honest response is to say so — **never invent a conformance
+result.** Report exactly which precondition failed:
+
+| Precondition | If it is missing |
+| --- | --- |
+| no network to fetch the weaver release | say so; do not claim a check was run |
+| registry clone fails or times out | retry once with a local `--registry`, then report |
+| the service needs infrastructure you do not have | fall back to the capture below |
+| the service cannot be driven to produce traffic | say so; a check with no traffic measures nothing |
+
+The fallback is the capture plus `verify_trace.py`, which proves the wiring
+rather than the convention conformance. It answers a different question and the
+report must say which question it answered:
+
+```bash
+go run ./cmd/api > /tmp/otel-run.log 2>&1
+python3 scripts/verify_trace.py /tmp/otel-run.log \
+  --require-log --require-server-span --require-client-span
+```
+
+Write the report from `templates/otel_conformance_report.md.tmpl` either way, with
+the "Conformance checked on" row reading `not run — <reason>` instead of a weaver
+version. A report that admits it did not measure is useful; one that fabricates a
+clean result is worse than no report.
+
+## Notes that cost time if rediscovered
+
+- The default registry is cloned from GitHub on first use and takes ~30–40 s. A
+  slow start is not a hang.
+- `weaver` exits non-zero when any finding is a `violation`; `--fail-on none`
+  makes it report-only. The script handles this so the report is always written.
+- The raw `live_check.json` is large (hundreds of KB — 849 KB for the example
+  service). Keep it next to the Markdown report so findings can be re-grouped.
+- Most advisories hang off a metric's `data_points`, not off the entity. Any tool
+  that walks the JSON must descend into `data_points[].attributes` too, or it
+  silently reports a fraction of the findings. `scripts/conformance_report.py`
+  does this and its group totals match `statistics.total_advisories`.
+- A metric the registry does not know is reported as `missing_metric` ("Metric
+  does not exist in the registry"), not as "missing required metric". Custom
+  metrics hit this by design; they are not defects.
+
+## Write the report
+
+Start from `templates/otel_conformance_report.md.tmpl`, then append the generated
+findings. `scripts/conformance_report.py` produces the findings half from the
+JSON; the template covers the scope, versions and triage a script cannot know.
+
+Fill in by hand:
+
+- which signals and clients were **in scope** (from Phase 2), so an out-of-scope
+  signal is not read as a defect
+- the **library table**: every third-party client, its version, and whether it was
+  instrumented by this skill, by team code, or left alone
+- the exact module versions added, and the Go version the integration was built
+  and validated on
+- the ctx-propagation changes, including any `context.Background()` left on purpose
+- for each finding group: fix now, defer, or accept with a reason
+
+Do not delete findings you disagree with. If the team deliberately uses a name the
+registry does not know, say "custom attribute, intentional" against it — the next
+person needs to see the disagreement, not a clean-looking report.
+
+Report location: `./otel-report/otel-conformance-report.md` in the service, so it
+lives with the code and can be regenerated.
+
+Gate: the report exists, and the user has read the finding groups. The integration
+is unlikely to be fully conformant on the first pass, so the final step is always
+to hand over the list of deferred findings — the next phase is the user's
+decision, not yours.

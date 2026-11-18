@@ -98,6 +98,17 @@ It prints `key=value` lines. Read:
 
 Also open `go.mod`, the `main` package, and the existing config loading.
 
+**A second run is incremental.** `detect.sh` reports `instrumented=` for exactly this
+reason: if it lists `otelhttp` or `go-bootstrap`, part of the work is already done.
+Read that list before planning and do not re-install what is there — a second
+`otelhttp.NewHandler` on the same route double-counts every request, and a second
+`slog.SetDefault` replaces the first bridge. The plan's file list must therefore be
+"what is missing", not "everything the recipes say".
+
+The same applies to the log migration: `logger=` shows what is still in use. A repo
+already on slog has no migration step; a repo on logrus has one. Do not convert call
+sites that already use `slog.XxxContext`.
+
 Gate: if `go_version` is below **1.23**, stop. OpenTelemetry's Go semantic
 conventions and the modules in this repository do not support anything older, so the
 correct recommendation is to upgrade the module's `go` directive, not to work around
@@ -154,6 +165,12 @@ go doc github.com/LinPr/go-bootstrap/otel          # now it answers
 Gate: `go doc` prints the package. If it still says
 `no required module provides package`, the `go get` used a ref instead of the pinned
 pseudo-version, or ran in the wrong module.
+
+**Do not continue to Phase 2 until this gate passes.** Hard rule 4 depends on it:
+every API check for the rest of the integration runs `go doc` against the module that
+`go get` installed, so skipping this step turns "verify, do not remember" into
+"remember". The only alternative is reading the source at the `Dir` from the first
+gate, which the rule also allows — but then say so in the hand-off.
 
 Also pin the upstream instrumentation the recipes use, because their newest releases
 require Go 1.26:
@@ -263,6 +280,21 @@ loader; it is one possible shape, not the required one. Reuse its structure — 
 tagged struct of the service's own, a `validate`, then a mechanical mapping — and
 nothing else.
 
+**Template and example are two views of the same shape, not two designs.** Use the
+template when the service has no `conf` package yet, and the example when it does:
+
+| | `templates/otel_config.go.tmpl` | `example/otelconf` |
+| --- | --- | --- |
+| purpose | copy into a service that has no config layer | read it to see the whole thing wired |
+| input | a `Settings` struct the caller fills | a `config.yaml` + `Load` |
+| API | `Validate()`, `ToOtel()`, `InitLogging()` | same names, plus the file loading |
+| tags | none — no format assumed | `yaml` tags, because it parses a file |
+
+They deliberately share the method names (`Validate`, `ToOtel`, `InitLogging`) so
+code generated from one reads the same as the other. When they disagree, the
+template wins for generated code and the example wins for anything file-shaped; say
+which one you followed in the hand-off.
+
 Keep the mapping mechanical — one line per field, no defaults invented in it. Every
 default belongs in `DefaultConfig()`; a second set of defaults here is how the two
 drift apart.
@@ -326,14 +358,20 @@ Rules for the schema:
 
 ### Wire it into `main`
 
+`templates/otel_config.go.tmpl` is the reference shape: a `Settings` struct the
+service fills from its own loader, `Settings.Validate()`, `Settings.ToOtel()` and
+`Settings.InitLogging()`. `example/otelconf` is the same flow with the config
+file wired in. Use one of them, do not invent a third shape.
+
 ```go
-cfg, err := loadConfig(path)        // the service's own loader, with validation
-if err != nil {
+settings := loadSettings(path)      // the service's own loader + validation
+if err := settings.Validate(); err != nil {
     return fmt.Errorf("config: %w", err)
 }
-if _, err := bsotel.NewOtelProviders(cfg.toOtel()); err != nil {
+if _, err := bsotel.NewOtelProviders(settings.ToOtel()); err != nil {
     return fmt.Errorf("initialize otel: %w", err)
 }
+settings.InitLogging()              // the baggage wrapper, after SetDefault
 defer func() {
     ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
     defer cancel()
@@ -372,109 +410,27 @@ For trace correlation, use `slog.InfoContext(ctx, ...)`. The `ctx` variant is wh
 lets the handler pick up the span context; `slog.Info(...)` cannot, no matter how the
 handler is configured.
 
-### Migrating the service's own log calls (this is the bulk of the work)
+### The call sites are the bulk of the work
 
-Installing the bridge is not enough. A service that logged through logrus, zap, or a
-package-level `slog.Info` keeps producing records with **no trace id**, and that is
-the whole point of the exercise. Replacing the call sites is part of Phase 4, not an
-optional extra, and it is usually the largest diff in the integration. Put it in the
-Phase 2 plan with a count.
+Installing the bridge is not enough: a service that keeps logging through
+logrus, zap or a package-level `slog.Info` still emits records with **no trace
+id**. Converting those call sites to `slog.XxxContext(ctx, ...)` is part of
+Phase 4, not an optional extra, and it is usually the largest diff in the
+integration. Count it in the Phase 2 plan.
 
-The transformation is mechanical:
+Read `references/migration.md` for the transformation rules, the sweep order, the
+`verify_trace.py` gate and the request-header (`slogbaggage`) setup. In one line:
+every record gets the request `ctx`, and which headers reach the logs is the
+user's answer to the Phase 2 question, not a literal in the code.
 
-```go
-// before
-log.Printf("order %s failed: %v", id, err)
-logger.WithField("order", id).Error(err)          // logrus
-log.Infof("order %s created", id)
-
-// after — ctx is the request context, always the first argument
-slog.ErrorContext(ctx, "order failed", "order", id, "error", err)
-slog.InfoContext(ctx, "order created", "order", id)
-```
-
-Rules for the sweep:
-
-- **every record gets the request `ctx`.** Use the `Context` variants —
-  `DebugContext`, `InfoContext`, `WarnContext`, `ErrorContext`. A call with
-  `context.Background()` in a request path defeats the migration: it compiles, and the
-  record carries trace id zero.
-- **keep structured fields, change only the shape.** `WithField("k", v)` becomes an
-  attribute pair `"k", v`; do not flatten them into the message string.
-- **preserve levels.** `logrus.Warn` → `slog.Warn`, `Error` → `slog.Error`.
-  `Log.Level` filters on the OTel severity of the record, so a level that moved
-  changes what appears.
-- **error values pass as a value**, `"error", err`, not `err.Error()`.
-- **do not touch unrelated logging.** If a package genuinely has no request context
-  (startup, background workers), keep `slog.Info` there; the gate is about request
-  paths, not every call.
-- **keep the diff verifiable.** Replace package by package, and after each one run
-  the gate below. A single sweep across the repo produces a diff nobody reviews.
-
-`detect.sh` reports which loggers the service imports; that list, minus slog, is the
-migration scope. A repo that mixes logrus and slog needs one pass per logger.
-
-Gate, in this order:
-
-1. `go build ./...` — the shapes changed, so this catches call-site mistakes.
-2. Capture one real request and assert the record carries a trace id:
+Gate: `go build ./...`, then
 
 ```bash
 go run ./cmd/api > /tmp/otel-run.log 2>&1     # trigger one request, then stop it
 python3 scripts/verify_trace.py /tmp/otel-run.log --require-log
 ```
 
-3. `grep -rn 'log\.\(Printf\|Println\|Print\)\|logrus\.\|zap\.L()' --include='*.go' .`
-   and confirm every remaining hit is outside a request path. Report the count in the
-   hand-off.
-
-### Request headers in logs
-
-`slogbaggage` exists for one purpose: copying selected **baggage members** onto every
-log record, so a log line carries the request id the request arrived with. It is not
-about OpenTelemetry internals.
-
-**Do not choose the keys for the user.** Which headers are worth logging depends
-entirely on the service's gateway: one team has `X-Ucloud-Request-Uuid`, another
-`x-request-id`, another `trace-id-and-tenant` pairs. Ask in Phase 2, for example:
-
-> Which request headers should appear on every log record? (e.g. a request id, a
-> tenant id, a correlation id). Leave it empty and no request headers are added.
-
-Then:
-
-- put the answer in the config as a list (`log.baggage_members`), not as a literal in
-  the code, so it can change per environment
-- wire nothing when the list is empty — skip the handler entirely rather than wrapping
-  with zero members
-- remember the prerequisite: the keys must already be **baggage**. `gin` and `gRPC`
-  get that from `WithOtelBaggageFromHeader` / `UnaryServerBaggageInterceptor`;
-  `net/http` has no such middleware, so the service has to promote the header itself
-- the handler wraps the slog handler **after** `NewOtelProviders`, which calls
-  `slog.SetDefault`; wrapping first is silently replaced
-
-```go
-if len(cfg.Observability.Log.BaggageMembers) > 0 {
-    slog.SetDefault(slog.New(
-        slogbaggage.NewBaggageHandler(
-            slog.Default().Handler(),
-            slogbaggage.WithBaggageMembers(cfg.Observability.Log.BaggageMembers...),
-        ),
-    ))
-}
-```
-
-Gate: capture one real run and let `scripts/verify_trace.py` assert it, rather than
-reading the output by eye:
-
-```bash
-go run ./cmd/api > /tmp/otel-run.log 2>&1     # trigger one request, then stop it
-python3 scripts/verify_trace.py /tmp/otel-run.log --require-log
-```
-
-It exits non-zero when no record carries a non-zero trace id, which is exactly the
-failure this gate is meant to catch. If baggage members were configured, also
-confirm one of them appears on the record.
+It exits non-zero when no record carries a non-zero trace id.
 
 ## Phase 5 — Instrument the boundaries
 
@@ -500,56 +456,18 @@ thin `otel.Tracer` wrapper around the client the team already trusts. In both ca
 the report must say the client is instrumented by team-written code, not by this
 skill.
 
-### Replacing the service's own metrics
+### The service's own metrics
 
-The Prometheus client (`prometheus/client_golang`) and OTel meters can coexist in one
-process, and usually should during a migration. How much to move depends on what the
-service already has, so ask in Phase 2 and record the answer.
+Decide per metric what happens, and get the user's approval before renaming
+anything: a rename breaks every dashboard and alert that references the old name.
+When `Metric.Enable` is false, change nothing at all — the existing Prometheus
+instruments, registration and `/metrics` handler stay exactly as they are.
 
-**If `Metric.Enable` is false, change nothing.** The service keeps its existing
-Prometheus instruments, its existing registration, and its existing `/metrics`
-handler exactly as they are. Do not rename anything, do not re-register anything, and
-do not add an OTel meter "for later". A disabled signal means the metrics work is out
-of scope for this integration, and the report says so.
+Read `references/migration.md` for the four options (leave as Prometheus, dual
+export, move keeping the name, move and rename), the approval checklist, and the
+two notes about the always-registered Prometheus reader.
 
-**If `Metric.Enable` is true**, decide per metric what happens:
-
-| Existing instrument | Option | Effect |
-| --- | --- | --- |
-| already fine where it is | leave as Prometheus | name and dashboard unchanged; OTel just adds its own signals |
-| should also go to OTLP | create the same metric through `otel.Meter` | one definition, two exporters, only if the names line up |
-| should move to OTel | replace the instrument, keep the name | dashboard keeps working while the pipeline changes |
-| should move and be conformant | replace the instrument **and** rename | needs the user's approval, see below |
-
-**Renaming is a dashboard change, and that is the user's decision.** OTel names are
-dotted and namespaced (`http.server.request.duration`, `orders.created.total`),
-Prometheus names are underscored (`http_server_request_duration_seconds`), and the
-exporter already handles the conversion without a rename. A rename therefore buys
-conformance and costs every dashboard, alert and recording rule that references the
-old name. Never rename silently:
-
-1. list the metrics that would be renamed, with old and new names
-2. say which dashboards, alerts or SLOs reference them, if the repo or the user can
-   tell you
-3. get explicit approval, then keep the old instrument registered for one release if
-   the team wants a transition period
-4. record the decision in the conformance report
-
-If the user declines the rename, that is a legitimate outcome: keep the Prometheus
-names, and note in the report that the metric findings are expected and intentional.
-The weaver check will report them as custom metrics — that is the measurement being
-correct, not a defect to fix.
-
-Two practical notes when adding OTel instruments:
-
-- the Prometheus reader is registered by `NewOtelProviders` even when `Metric.Enable`
-  is false and even when the exporter is stdout. If the service also runs
-  `client_golang`, only one of them should own `/metrics`; decide which and say so.
-- a metric created through `otel.Meter` appears in both the Prometheus endpoint and
-  the OTLP exporter, so a half-migrated service can ship both names for one value
-  during the transition.
-
-Gate: make one real request end to end and let the verifier assert the whole path:
+Finally, make one real request end to end and let the verifier assert the path:
 
 ```bash
 go run ./cmd/api > /tmp/otel-run.log 2>&1     # trigger one request, then stop it
@@ -557,10 +475,10 @@ python3 scripts/verify_trace.py /tmp/otel-run.log \
   --require-log --require-server-span --require-client-span
 ```
 
-Exit 0 means a server span and a client span share one trace, the spans are linked to
-a parent, and a log record carries that trace id. `shared_server_client_traces=0` is
-the signature of an outbound call that dropped the context; the script prints the
-hint for it.
+Exit 0 means a server span and a client span share one trace, the spans are
+linked to a parent, and a log record carries that trace id.
+`shared_server_client_traces=0` is the signature of an outbound call that dropped
+the context.
 
 ## Phase 6 — Switch to a collector
 
@@ -594,15 +512,21 @@ whether the wiring still works, so the checks have to happen now.
 
 If the collector has no query UI, point the service at the weaver listener from
 Phase 8 and read the spans from its JSON. Otherwise, re-run the verifier against a
-capture taken with the collector exporter configured:
+capture taken with the stdout exporter, which is the shape it parses:
 
 ```bash
-python3 scripts/verify_trace.py /tmp/otel-run-collector.log \
+python3 scripts/verify_trace.py /tmp/otel-run.log \
   --require-log --require-server-span --require-client-span
 ```
 
-It reads the same JSON shapes either way, so the assertions are identical to Phase 4
-and Phase 5. What changes is only where the records came from.
+**It parses the stdout exporters' JSON, not OTLP.** It looks for the stdouttrace
+shape (`SpanContext`, `Parent`, `SpanKind`) and the stdout log record (`TraceID`);
+a collector's OTLP/JSON export nests everything under `resourceSpans` →
+`scopeSpans` → `spans` with `traceId` in hex, and this script will report
+`spans=0`. So when the exporter has moved to the collector, either keep one
+throwaway run on the stdout exporter to drive this gate, or read the collector's
+own query UI and say in the hand-off that the gate was checked by eye there. Do
+not point it at a collector dump and treat the exit code as meaningful.
 
 If the collector has a query UI, use it; if not, point the service at a temporary
 `OTEL_EXPORTER_OTLP_*`-speaking receiver (the weaver listener from Phase 8 works)
@@ -626,113 +550,18 @@ Gate: all green. Phase 8 measures behaviour, so it cannot substitute for this.
 
 ## Phase 8 — Conformance check with weaver
 
-`weaver` (OpenTelemetry's semantic-convention toolchain) listens as an OTLP receiver,
-compares every span, metric and log it receives against the semantic conventions
-registry, and reports each deviation. This is the measurement phase: run it, then
-write the report.
+`weaver` is OpenTelemetry's semantic-convention toolchain: it listens as an OTLP
+receiver and compares every span, metric and log against the conventions registry.
+This is the measurement phase — run it, then write the report.
 
-### Install weaver
+Read `references/conformance.md` for the install steps (the musl `.tar.xz`, not
+the glibc build), the harness invocation, the exit-code meanings, the report
+skeleton, and — importantly — what to do when weaver cannot run at all. A
+measurement that did not happen must be reported as not run, with the reason.
+Never write a clean conformance result you did not measure.
 
-Use the musl static build. The glibc build needs a newer libc than most workstations
-have and fails with `GLIBC_2.39 not found`.
-
-```bash
-VERSION=0.28.0
-curl -fsSL -o /tmp/weaver.tar.xz \
-  "https://github.com/open-telemetry/weaver/releases/download/v${VERSION}/weaver-x86_64-unknown-linux-musl.tar.xz"
-tar -xJf /tmp/weaver.tar.xz -C /tmp
-mkdir -p ~/.local/bin
-install -m 0755 "/tmp/weaver-x86_64-unknown-linux-musl/weaver" ~/.local/bin/weaver
-weaver --version
-```
-
-The archive is `.tar.xz`, not `.tar.gz`, and it unpacks into a directory named after
-the target triple, so the binary is not at `/tmp/weaver`. Verified against the v0.28.0
-release assets.
-
-Do not install into `/tmp` and leave it there: `/tmp` is cleaned and the binary
-disappears mid-run.
-
-### Run the check
-
-`scripts/weaver_check.sh` does the whole sequence — start weaver, wait for readiness,
-run the service against it, stop, convert to Markdown:
-
-```bash
-bash scripts/weaver_check.sh -c '<command that starts the service>' -o ./otel-report
-```
-
-It exports `BS_OTEL_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
-`OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and `OTEL_EXPORTER_OTLP_INSECURE=true` to the
-service. The service has to read at least one of them — `example/otelconf` reads
-`BS_OTEL_ENDPOINT` and switches all three signals to gRPC; a config-driven service
-that reads none will keep the exporters from its file, export to stdout, and the
-harness will (correctly) report that it measured nothing. Pass `-d` to change the
-inactivity timeout, `-p` to move the OTLP port (the admin port follows at `-p + 3`).
-
-Exit status: `0` report produced, `1` the harness failed **or the service exited
-non-zero or emitted no telemetry**, `2` violations found and the report still exists.
-Treat `2` as data, not as failure — a service that is not yet conformant still gets a
-report. Treat `1` as "the measurement did not happen": weaver renders zero telemetry
-as "No findings", which is why the script checks the entity count before trusting the
-report.
-
-If the script cannot be used (the service needs a database, several processes, or a
-container), run the pieces by hand:
-
-```bash
-weaver registry live-check --otlp-grpc-port 14317 --admin-port 14320 \
-  --inactivity-timeout 30 --format json --no-stream --output ./otel-report
-# in another terminal, run the service with the OTLP endpoint pointing at 14317
-curl -X POST http://127.0.0.1:14320/stop
-python3 scripts/conformance_report.py ./otel-report/live_check.json \
-  -o ./otel-report/otel-conformance-report.md
-```
-
-Notes that cost time if rediscovered:
-
-- The default registry is cloned from GitHub on first use and takes ~30–40 s. A slow
-  start is not a hang.
-- `weaver` exits non-zero when any finding is a `violation`; `--fail-on none` makes it
-  report-only. The script handles this so the report is always written.
-- The raw `live_check.json` is large (hundreds of KB — 849 KB for the example service).
-  Keep it next to the Markdown report so the findings can be re-grouped later.
-- Most advisories hang off a metric's `data_points`, not off the entity. Any tool that
-  walks the JSON has to descend into `data_points[].attributes` too, or it silently
-  reports a fraction of the findings. `scripts/conformance_report.py` does this and its
-  group totals match `statistics.total_advisories`.
-- A metric the registry does not know is reported as `missing_metric` ("Metric does not
-  exist in the registry"), not as "missing required metric". Custom metrics hit this by
-  design; they are not defects.
-
-### Write the report
-
-Start from `templates/otel_conformance_report.md.tmpl`, then append the generated
-findings. `scripts/conformance_report.py` produces the findings half from the JSON; the
-template covers the scope, versions and triage that a script cannot know.
-
-Fill in by hand:
-
-- which signals and clients were **in scope** (from Phase 2), so an out-of-scope
-  signal is not read as a defect
-- the **library table**: every third-party client, its version, and whether it was
-  instrumented by this skill, by team code, or left alone
-- the exact module versions added, and the Go version the integration was built and
-  validated on
-- the ctx-propagation changes, including any `context.Background()` left on purpose
-- for each finding group: fix now, defer, or accept with a reason
-
-Do not delete findings you disagree with. If the team deliberately uses a name the
-registry does not know, say "custom attribute, intentional" against it — the next
-person needs to see the disagreement, not a clean-looking report.
-
-Report location: `./otel-report/otel-conformance-report.md` in the service, so it
-lives with the code and can be regenerated.
-
-Gate: the report exists, and the user has read the finding groups. Because the
-integration is unlikely to be fully conformant on the first pass, the final step is
-always to hand over the list of deferred findings — the next phase is the user's
-decision, not yours.
+Gate: `./otel-report/otel-conformance-report.md` exists, states honestly whether
+weaver ran, and the user has read the finding groups.
 
 ## Final hand-off
 

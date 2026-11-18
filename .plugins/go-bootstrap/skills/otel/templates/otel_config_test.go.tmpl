@@ -75,11 +75,15 @@ func TestValidateRejectsSilentFailures(t *testing.T) {
 			ServiceName: "x",
 			Trace:       TraceSettings{Exporter: "stdout"},
 			Metric:      MetricSettings{Exporter: "stdout"},
-			Log:         LogSettings{Exporter: "stdout", Logger: "slog"},
+			// Logging is enabled in the baseline: the logger check only applies
+			// when the signal is on, because a disabled bridge installs nothing
+			// either way. Testing it with Enable=false would assert nothing.
+			Log: LogSettings{Enable: true, Exporter: "stdout", Logger: "slog"},
 		}
 	}
 
-	if err := base().Validate(); err != nil {
+	baseline := base()
+	if err := baseline.Validate(); err != nil {
 		t.Fatalf("baseline rejected: %v", err)
 	}
 
@@ -99,6 +103,31 @@ func TestValidateRejectsSilentFailures(t *testing.T) {
 	noopLogger.Log.Logger = "logrus"
 	if err := noopLogger.Validate(); err == nil {
 		t.Error("logrus accepted; it installs nothing")
+	}
+}
+
+// TestInitLoggingIsNoOpWithoutMembers pins the empty-list behaviour: wrapping
+// the handler with zero members would be a no-op handler in the chain for no
+// reason, so InitLogging returns early instead.
+func TestInitLoggingIsNoOpWithoutMembers(t *testing.T) {
+	s := Settings{
+		ServiceName: "no-baggage",
+		Log:         LogSettings{Enable: true, Exporter: "stdout", Logger: "slog"},
+	}
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s.InitLogging()
+	if slog.Default() != prev {
+		t.Error("InitLogging replaced the default logger with no members configured")
+	}
+
+	// Disabled logging is the same: nothing to wrap.
+	s.BaggageMembers = []string{"x-request-id"}
+	s.Log.Enable = false
+	s.InitLogging()
+	if slog.Default() != prev {
+		t.Error("InitLogging replaced the default logger while logging is disabled")
 	}
 }
 

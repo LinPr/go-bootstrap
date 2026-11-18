@@ -10,10 +10,20 @@ ROOT="${1:-.}"
 cd "$ROOT" 2>/dev/null || { echo "error=cannot cd to $ROOT"; exit 1; }
 
 # --- Go module and version ---------------------------------------------------
+# Walk up to the filesystem root rather than a fixed number of levels: services
+# often live at cmd/api/internal/... and a 3-level probe silently reports
+# go_version=unknown, which then gets resolved "from memory" — the exact thing
+# the skill forbids. The first go.mod wins; go.work only matters when no go.mod
+# is in an ancestor at all.
 gomod=""
-for cand in go.mod ../go.mod ../../go.mod; do
-  if [ -f "$cand" ]; then gomod="$cand"; break; fi
+here=$PWD
+while :; do
+  if [ -f "$here/go.mod" ]; then gomod="$here/go.mod"; break; fi
+  if [ "$here" = "/" ]; then break; fi
+  here=$(dirname "$here")
 done
+# Report it relative when it is under the probed root, absolute otherwise.
+case "$gomod" in "$PWD"/*) gomod="${gomod#"$PWD"/}" ;; esac
 
 # A Go workspace has no go.mod at its root. Fall back to go.work for the
 # version, but keep go_source distinct so the caller knows to look at the
@@ -78,8 +88,13 @@ fi
 # Frameworks are detected from real imports, not from go.mod: gin and grpc are
 # extremely common indirect dependencies, and go.mod alone would report a gin
 # service to every caller that merely pulls gin in transitively.
+#
+# The match is on the quoted import path *without* the closing quote, so a
+# service that imports only a subpackage (`google.golang.org/grpc/credentials`,
+# `github.com/gin-gonic/gin/binding`) is still detected. Matching the full
+# `"pkg"` would miss those, which is the common case for a gRPC client.
 detect_import() { # detect_import <import-substring>
-  grep -rqs --include='*.go' -- "\"$1\"" . 2>/dev/null
+  grep -rqs --include='*.go' -- "\"$1" . 2>/dev/null
 }
 
 framework=""
