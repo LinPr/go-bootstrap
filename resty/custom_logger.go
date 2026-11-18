@@ -55,7 +55,7 @@ func (l *slogLogger) transform(format string, args ...any) (string, []any) {
 		slog.Error("Failed to unmarshal resty log JSON: " + err.Error())
 	}
 
-	logmsg := fmt.Sprintf("http outgoing: %s %s://%s%s %s %d", data.Method, data.Proto, data.Host, data.URI, data.Action, data.StatusCode)
+	logmsg := fmt.Sprintf("http outgoing: %s %s://%s%s%s %d", data.Method, data.Proto, data.Host, data.URI, data.Action, data.StatusCode)
 	logargMap := map[string]any{
 		"action":          data.Action,
 		"curl_cmd":        data.CurlCmd,
