@@ -333,7 +333,7 @@ soon as the group is canceled.
 | ---- | -------------- |
 | `pool.go` | the pool struct, workers, submit path, `Resize`, `Stop` |
 | `queue.go` | the growable ring buffer behind `tasks` |
-| `future.go` | `Task` / `ResultTask` handles on `context.WithCancelCause` |
+| `handle.go` | `Task` / `ResultTask` handles on `context.WithCancelCause` |
 | `job.go` | adapts a typed task to the internal `job` closure |
 | `result.go` | `ResultPool[R]` |
 | `group.go` | `TaskGroup` / `ResultTaskGroup[R]` |
