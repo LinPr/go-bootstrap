@@ -24,6 +24,15 @@ type LogBlackList struct {
 	Message []string
 }
 
+var DefaultBlackList = LogBlackList{
+	Message: []string{
+		"heartbeat",
+		"healthz",
+		"metrics",
+		"ping",
+	},
+}
+
 func WithLogBlackList(blackList LogBlackList) Option {
 	return func(l *slogLogger) {
 		l.LogBlackList = blackList
@@ -55,12 +64,12 @@ func (l *slogLogger) transform(format string, args ...any) (string, []any) {
 		slog.Error("Failed to unmarshal resty log JSON: " + err.Error())
 	}
 
-	logmsg := fmt.Sprintf("http outgoing: %s %s://%s%s%s %d", data.Method, data.Proto, data.Host, data.URI, data.Action, data.StatusCode)
+	logmsg := fmt.Sprintf("http outgoing: %s http://%s%s %s %d", data.Method, data.Host, data.URI, data.Action, data.StatusCode)
 	logargMap := map[string]any{
 		"action":          data.Action,
 		"curl_cmd":        data.CurlCmd,
 		"method":          data.Method,
-		"url":             fmt.Sprintf("%s://%s%s", data.Proto, data.Host, data.URI),
+		"url":             fmt.Sprintf("http://%s%s", data.Host, data.URI),
 		"status_code":     data.StatusCode,
 		"status":          data.Status,
 		"request_header":  data.RequestHeaders,
