@@ -49,3 +49,24 @@ observability:
       max_backups: 7
       local_time: true
       compress: true
+
+# The backing stores the server opens. These are the server's own settings, not
+# part of the observability library, which knows nothing about databases. Each
+# client is instrumented where it is created, so enabling one is all it takes.
+data:
+  sql:
+    enable: true
+    driver: sqlite          # sqlite | mysql (the example links sqlite only)
+    dsn: "file::memory:?cache=shared"
+  redis:
+    enable: false           # set true with a reachable redis
+    addr: 127.0.0.1:6379
+  kafka:
+    enable: false
+    brokers: ["127.0.0.1:9092"]
+    topic: example-orders
+  mongo:
+    enable: false
+    uri: mongodb://127.0.0.1:27017
+    database: example
+    collection: orders

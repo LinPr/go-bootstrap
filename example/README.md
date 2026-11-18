@@ -20,17 +20,19 @@ elsewhere.
 
 ```
 example/
-├── config.yaml              # shared configuration; `observability` is top-level
+├── config.yaml              # shared configuration; `observability` and `data` are top-level
 ├── otelconf/                # the observability schema and its mapping (shared)
 │   ├── config.go            #   tagged struct, Load, Validate
 │   └── otel.go              #   mapping onto bsotel.Config, Init, baggage wrapper
 ├── server/
-│   ├── main.go              # wiring: one Init, both servers, graceful shutdown
+│   ├── main.go              # wiring: one Init, stores, both servers, graceful shutdown
+│   ├── selector.go          # the `data` section -> data.Selector, driver choice
 │   ├── api/                 # generated OrderService protobuf/gRPC code
 │   └── internal/
-│       ├── order/           # domain store, service metrics, span helpers
+│       ├── order/           # domain model, Repository interface, memory store, metrics
+│       ├── data/            # instrumented stores: gorm, redis, kafka, mongo
 │       ├── httpapi/         # HTTP handlers, which call the gRPC API
-│       └── grpcapi/         # gRPC handlers
+│       └── grpcapi/         # gRPC handlers, which use the repository and the stores
 ├── client/main.go           # paired client for the server above
 ├── e2e/e2e_test.go          # end-to-end trace/log assertions
 └── taskpool/main.go         # the task-pool skill's example
@@ -44,8 +46,44 @@ Each layer exists to show one thing:
 | `server/main.go` | one initialization before serving, shutdown deferred first |
 | `server/internal/httpapi` | server span from `NewHttpServerOtelHandler`; `r.Context()` flows down |
 | `server/internal/grpcapi` | `otelgrpc` spans plus `bsgrpc` baggage and logging |
-| `server/internal/order` | application instruments and `slog.InfoContext` in a request path |
+| `server/internal/order` | the `Repository` boundary; application instruments; `slog.InfoContext` in a request path |
+| `server/internal/data` | the four instrumented clients, each installed on a client the service already owns |
 | `client/main.go` | client spans from the OTel transports; traceparent reaches the server |
+
+## The data stores
+
+`server/internal/data` holds the four clients a service of this shape usually
+has. Each is instrumented where it is created, so the call sites stay unchanged —
+what they must do is pass the request context:
+
+| Store | Instrumentation | Where it hooks | Recipe |
+| --- | --- | --- | --- |
+| SQL (gorm) | `otelgorm.NewPlugin` on the `*gorm.DB` | callback chain: every query and transaction | `recipes/gorm.md` |
+| Redis | `redisotel.InstrumentTracing` / `InstrumentMetrics` | hooks on the existing client | `recipes/redis.md` |
+| Kafka | `kotel` hook set via `kgo.WithHooks` | produce and fetch | `recipes/kafka-franz-go.md` |
+| MongoDB | `otelmongo.NewMonitor()` in `ClientOptions` | command monitor | `recipes/mongo.md` |
+
+Selection is per store, through `enable` flags in the `data` section of
+`config.yaml`. SQL is on by default with in-memory sqlite; Redis, Kafka and
+MongoDB are off because they need a reachable server. A store that fails to open
+is logged and skipped — the server still serves from the in-memory repository,
+so `go run ./server` works on a machine with nothing else installed.
+
+The `data` section is the server's own, not part of observability: the library
+knows nothing about databases. `server/selector.go` is where the two meet — it
+turns addresses into a `data.Selector` and picks the dialector. The `data`
+package takes a `gorm.Dialector`, not a driver name, so it never has to import a
+driver the service may not use; the example links sqlite only.
+
+With all four enabled, one `GetOrder` call shows the full picture in one trace:
+
+```
+gRPC server span
+  ├─ gorm.Query          (otelgorm, reading the order)
+  ├─ incr                (redisotel, cache bump)
+  ├─ <topic> publish     (kotel, event)
+  └─ orders.insert       (otelmongo, document write)
+```
 
 ## The trace the example produces
 

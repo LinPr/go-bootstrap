@@ -26,6 +26,7 @@ import (
 
 	"github.com/LinPr/go-bootstrap/example/otelconf"
 	"github.com/LinPr/go-bootstrap/example/server/api"
+	"github.com/LinPr/go-bootstrap/example/server/internal/data"
 	"github.com/LinPr/go-bootstrap/example/server/internal/grpcapi"
 	"github.com/LinPr/go-bootstrap/example/server/internal/httpapi"
 	"github.com/LinPr/go-bootstrap/example/server/internal/order"
@@ -81,7 +82,23 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("create metrics: %w", err)
 	}
-	store := order.NewStore()
+
+	// Open the data stores the configuration enables. The server starts with the
+	// in-memory repository either way: a store that is not configured is a
+	// choice, not a failure, which is why Open reports per-store errors and the
+	// server only logs them.
+	stores, err := data.Open(ctx, selector(cfg).Config())
+	if err != nil {
+		slog.WarnContext(ctx, "some data stores failed to open; the server continues without them",
+			"error", err)
+		stores = &data.Stores{}
+	}
+	defer stores.Close(context.WithoutCancel(ctx))
+
+	store := data.Repository(stores, metrics)
+	services := data.Names(stores)
+	slog.InfoContext(ctx, "repository selected",
+		"backing", data.Backend(stores), "data_stores", services)
 
 	grpcLis, err := net.Listen("tcp", *grpcAddr)
 	if err != nil {
@@ -89,7 +106,7 @@ func run() error {
 	}
 	defer grpcLis.Close()
 
-	grpcServer, err := startGRPC(grpcLis, store, metrics, cfg.BaggageMembers())
+	grpcServer, err := startGRPC(grpcLis, store, metrics, stores, cfg.BaggageMembers())
 	if err != nil {
 		return fmt.Errorf("start grpc server: %w", err)
 	}
@@ -110,7 +127,7 @@ func run() error {
 	}
 	defer httpLis.Close()
 
-	httpServer := startHTTP(httpLis, httpapi.New(store, metrics, orders))
+	httpServer := startHTTP(httpLis, httpapi.New(store, metrics, orders, services))
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -132,7 +149,7 @@ func run() error {
 // startGRPC wires the two layers this repository provides. otelgrpc creates the
 // spans and extracts traceparent/baggage; bsgrpc adds baggage promotion from
 // metadata, request logging, and payload-size metrics.
-func startGRPC(lis net.Listener, store *order.Store, metrics *order.Metrics, baggageKeys []string) (*grpc.Server, error) {
+func startGRPC(lis net.Listener, store order.Repository, metrics *order.Metrics, stores *data.Stores, baggageKeys []string) (*grpc.Server, error) {
 	srv := grpc.NewServer(
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.StatsHandler(bsgrpc.NewServerMessageSizeStatsHandler()),
@@ -147,7 +164,7 @@ func startGRPC(lis net.Listener, store *order.Store, metrics *order.Metrics, bag
 		),
 	)
 
-	api.RegisterOrderServiceServer(srv, grpcapi.New(store, metrics))
+	api.RegisterOrderServiceServer(srv, grpcapi.New(store, metrics, stores))
 
 	healthServer := health.NewServer()
 	healthpb.RegisterHealthServer(srv, healthServer)

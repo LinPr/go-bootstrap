@@ -59,6 +59,34 @@ type Config struct {
 			} `yaml:"rotate"`
 		} `yaml:"log"`
 	} `yaml:"observability"`
+
+	// Data selects the backing stores the server opens. It is the server's own
+	// section, not part of observability: the observability library knows
+	// nothing about databases.
+	Data struct {
+		SQL struct {
+			Enable bool   `yaml:"enable"`
+			Driver string `yaml:"driver"` // sqlite | mysql
+			DSN    string `yaml:"dsn"`
+		} `yaml:"sql"`
+		Redis struct {
+			Enable   bool   `yaml:"enable"`
+			Addr     string `yaml:"addr"`
+			Password string `yaml:"password"`
+			DB       int    `yaml:"db"`
+		} `yaml:"redis"`
+		Kafka struct {
+			Enable  bool     `yaml:"enable"`
+			Brokers []string `yaml:"brokers"`
+			Topic   string   `yaml:"topic"`
+		} `yaml:"kafka"`
+		Mongo struct {
+			Enable     bool   `yaml:"enable"`
+			URI        string `yaml:"uri"`
+			Database   string `yaml:"database"`
+			Collection string `yaml:"collection"`
+		} `yaml:"mongo"`
+	} `yaml:"data"`
 }
 
 // Load reads and validates the file. The environment override exists so the

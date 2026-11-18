@@ -16,17 +16,21 @@ import (
 
 // Handler serves the HTTP surface of the demo service.
 type Handler struct {
-	store   *order.Store
+	store   order.Repository
 	metrics *order.Metrics
 	// orders is the gRPC client. The HTTP handler calls it so one request
 	// exercises both transports and the trace spans both.
 	orders api.OrderServiceClient
+	// services are the optional data-store clients, reported by /healthz so a
+	// reader can see which ones the server actually opened.
+	services []string
 }
 
-// New returns a Handler. orders may be nil, in which case /orders/{id} answers
-// from the in-process store without the gRPC hop.
-func New(store *order.Store, metrics *order.Metrics, orders api.OrderServiceClient) *Handler {
-	return &Handler{store: store, metrics: metrics, orders: orders}
+// New returns a Handler. store is the repository the gRPC service uses, so both
+// transports read the same data. orders may be nil, in which case records are
+// only looked up over the HTTP path.
+func New(store order.Repository, metrics *order.Metrics, orders api.OrderServiceClient, services []string) *Handler {
+	return &Handler{store: store, metrics: metrics, orders: orders, services: services}
 }
 
 // Register mounts the routes on mux.
@@ -35,7 +39,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		// A health line still belongs to a request; r.Context() is what makes
 		// the record carry a trace id.
-		slog.InfoContext(r.Context(), "healthz")
+		slog.InfoContext(r.Context(), "healthz", "data_stores", h.services)
 		w.WriteHeader(http.StatusOK)
 	})
 }
