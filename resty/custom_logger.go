@@ -11,7 +11,8 @@ import (
 )
 
 type slogLogger struct {
-	LogBlackList LogBlackList
+	logBlackList          []string
+	requestBodyPeekFields []string
 
 	requestHeader  bool
 	responseHeader bool
@@ -19,23 +20,16 @@ type slogLogger struct {
 
 type Option func(*slogLogger)
 
-// LogBlackList is used to specify messages that should be ignored in the logs.
-type LogBlackList struct {
-	Message []string
+var DefaultBlackList = []string{
+	"heartbeat",
+	"healthz",
+	"metrics",
+	"ping",
 }
 
-var DefaultBlackList = LogBlackList{
-	Message: []string{
-		"heartbeat",
-		"healthz",
-		"metrics",
-		"ping",
-	},
-}
-
-func WithLogBlackList(blackList LogBlackList) Option {
+func WithLogBlackList(blackList ...string) Option {
 	return func(l *slogLogger) {
-		l.LogBlackList = blackList
+		l.logBlackList = blackList
 	}
 }
 
@@ -45,7 +39,13 @@ func WithoutRequestHeader() Option {
 	}
 }
 
-func NewSlogLogger(opts ...Option) resty.Logger {
+func WithRequestBodyPeek(fields ...string) Option {
+	return func(l *slogLogger) {
+		l.requestBodyPeekFields = fields
+	}
+}
+
+func NewSlogLogger(opts ...Option) *slogLogger {
 	logger := &slogLogger{
 		requestHeader:  true,
 		responseHeader: true,
@@ -63,10 +63,9 @@ func (l *slogLogger) transform(format string, args ...any) (string, []any) {
 	if err != nil {
 		slog.Error("Failed to unmarshal resty log JSON: " + err.Error())
 	}
+	logmsg := fmt.Sprintf("http outgoing: %s http://%s%s %d %s", data.Method, data.Host, data.URI, data.StatusCode, data.PeekedRequestBody)
 
-	logmsg := fmt.Sprintf("http outgoing: %s http://%s%s %s %d", data.Method, data.Host, data.URI, data.Action, data.StatusCode)
 	logargMap := map[string]any{
-		"action":          data.Action,
 		"curl_cmd":        data.CurlCmd,
 		"method":          data.Method,
 		"url":             fmt.Sprintf("http://%s%s", data.Host, data.URI),
@@ -96,12 +95,28 @@ func (l *slogLogger) transform(format string, args ...any) (string, []any) {
 }
 
 func (l *slogLogger) verifyShouldLog(logmsg string, logargs []any) bool {
-	for _, msg := range l.LogBlackList.Message {
+	for _, msg := range l.logBlackList {
 		if strings.Contains(logmsg, msg) {
 			return false
 		}
 	}
 	return true
+}
+
+func (l *slogLogger) peekRequestBody(body []byte) (string, error) {
+	var peekedBody map[string]json.RawMessage
+	if err := json.Unmarshal(body, &peekedBody); err != nil {
+		return "", err
+	}
+
+	var sb strings.Builder
+	for _, field := range l.requestBodyPeekFields {
+		if _, ok := peekedBody[field]; ok {
+			sb.WriteString(fmt.Sprintf("%s=%s", field, strings.Trim(peekedBody[field].String(), `"`)))
+			sb.WriteString(",")
+		}
+	}
+	return sb.String(), nil
 }
 
 func (l *slogLogger) Errorf(format string, args ...any) {
@@ -129,23 +144,21 @@ func (l *slogLogger) Debugf(format string, args ...any) {
 }
 
 type restyLog struct {
-	Method         string `json:"method"`
-	Proto          string `json:"proto"`
-	Host           string `json:"host"`
-	URI            string `json:"uri"`
-	RequestHeaders string `json:"request_headers"`
-	RequestBody    string `json:"request_body"`
-	Status         string `json:"status"`
-	StatusCode     int    `json:"status_code"`
-	ResponseHeader string `json:"response_header"`
-	ResponseBody   string `json:"response_body"`
-	CurlCmd        string `json:"curl_cmd"`
-	Action         string `json:"Action"`
+	Method            string `json:"method"`
+	Proto             string `json:"proto"`
+	Host              string `json:"host"`
+	URI               string `json:"uri"`
+	RequestHeaders    string `json:"request_headers"`
+	RequestBody       string `json:"request_body"`
+	Status            string `json:"status"`
+	StatusCode        int    `json:"status_code"`
+	ResponseHeader    string `json:"response_header"`
+	ResponseBody      string `json:"response_body"`
+	CurlCmd           string `json:"curl_cmd"`
+	PeekedRequestBody string `json:"request_body_peeked"`
 }
 
-func CustomLogFormatter(dl *resty.DebugLog) string {
-	action := &restyLog{}
-	_ = json.Unmarshal([]byte(dl.Request.Body), action)
+func (l *slogLogger) CustomLogFormatter(dl *resty.DebugLog) string {
 
 	data := &restyLog{
 		Method:         dl.Request.Method,
@@ -159,8 +172,14 @@ func CustomLogFormatter(dl *resty.DebugLog) string {
 		ResponseHeader: formatHttpHeader(dl.Response.Header),
 		ResponseBody:   dl.Response.Body,
 		CurlCmd:        dl.Request.CurlCmd,
-		Action:         action.Action,
 	}
+
+	peekedBody, err := l.peekRequestBody([]byte(dl.Request.Body))
+	if err != nil {
+		slog.Error("Failed to peek request body: " + err.Error())
+	}
+	data.PeekedRequestBody = peekedBody
+
 	j, err := json.Marshal(data)
 	if err != nil {
 		slog.Error("Failed to encode JSON: " + err.Error())
