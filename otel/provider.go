@@ -10,7 +10,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/LinPr/go-bootstrap/otel/handler/slogjson"
 	"github.com/LinPr/go-bootstrap/otel/kv"
+	"github.com/LinPr/go-bootstrap/otel/processor/severity"
+	client_prometheus "github.com/prometheus/client_golang/prometheus"
+	client_prometheus_collectors "github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/otlptranslator"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/contrib/bridges/otelzap"
@@ -172,11 +176,11 @@ func (p *OtelProviders) initLog(logConfig *LogConfig, res *resource.Resource) er
 		logExporter,
 	)
 	if logConfig.Logger == LoggerTypeSlog {
-		slogSeverity, _, err := parseLogLevel(logConfig.Level)
+		slogSeverity, _, err := severity.ParseLogLevel(logConfig.Level)
 		if err != nil {
 			return err
 		}
-		processor = newSeverityProcessor(
+		processor = severity.NewSeverityProcessor(
 			processor,
 			slogSeverity,
 		)
@@ -205,7 +209,7 @@ func (p *OtelProviders) initLog(logConfig *LogConfig, res *resource.Resource) er
 // setupLoggerBridge configures the log bridge.
 func (p *OtelProviders) setupLoggerBridge(logConfig *LogConfig) error {
 
-	_, zapLevel, err := parseLogLevel(logConfig.Level)
+	_, zapLevel, err := severity.ParseLogLevel(logConfig.Level)
 	if err != nil {
 		return err
 	}
@@ -224,7 +228,7 @@ func (p *OtelProviders) setupLoggerBridge(logConfig *LogConfig) error {
 		// Note: when serializing structs, unexported fields are not serialized;
 		// enable this behavior as appropriate.
 		if logConfig.Pretty {
-			handler = newjsonHandler(handler, logConfig.Pretty)
+			handler = slogjson.NewjsonHandler(handler, logConfig.Pretty)
 		}
 
 		logger := slog.New(handler)
@@ -312,6 +316,14 @@ func (p *OtelProviders) initMetric(metricConfig MetricConfig, res *resource.Reso
 	if err != nil {
 		return fmt.Errorf("failed to create prometheus exporter: %w", err)
 	}
+
+	// The Prometheus exporter registers itself into the process-wide default
+	// registry, and so do the client_golang collectors that are created lazily
+	// the first time that registry is gathered. Unregister them here so the
+	// runtime metrics above are the only Go/process metrics on /metrics,
+	// instead of being duplicated next to go_memstats_*/process_*.
+	client_prometheus.Unregister(client_prometheus_collectors.NewProcessCollector(client_prometheus_collectors.ProcessCollectorOpts{}))
+	client_prometheus.Unregister(client_prometheus_collectors.NewGoCollector())
 
 	otlpExporter, err := createMetricExporter(metricConfig)
 	if err != nil {

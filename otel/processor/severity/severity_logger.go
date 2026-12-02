@@ -1,4 +1,4 @@
-package otel
+package severity
 
 import (
 	"cmp"
@@ -41,7 +41,7 @@ func (l otelSeverityLogger) Enabled(ctx context.Context, param otellog.EnabledPa
 	return l.Logger.Enabled(ctx, param)
 }
 
-func parseLogLevel(level string) (otellog.Severity, zapcore.Level, error) {
+func ParseLogLevel(level string) (otellog.Severity, zapcore.Level, error) {
 	// Normalize the level string to lowercase and trim whitespace for comparison.
 	normalized := cmp.Or(strings.ToLower(strings.TrimSpace(level)), "info")
 

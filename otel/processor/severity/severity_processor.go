@@ -1,4 +1,4 @@
-package otel
+package severity
 
 import (
 	"context"
@@ -18,8 +18,8 @@ type severityProcessor struct {
 
 var _ log.Processor = (*severityProcessor)(nil)
 
-// newSeverityProcessor wraps downstream with a minimum severity floor.
-func newSeverityProcessor(downstream log.Processor, minSeverity otellog.Severity) *severityProcessor {
+// NewSeverityProcessor wraps downstream with a minimum severity floor.
+func NewSeverityProcessor(downstream log.Processor, minSeverity otellog.Severity) *severityProcessor {
 	return &severityProcessor{
 		Processor:   downstream,
 		minSeverity: minSeverity,
@@ -34,8 +34,12 @@ func (p *severityProcessor) OnEmit(ctx context.Context, record *log.Record) erro
 	return nil
 }
 
-// Enabled reports enabled only when the severity meets the floor and the
-// wrapped processor also agrees.
+// Enabled reports enabled only when the severity meets the floor.
+//
+// It cannot also defer to the wrapped processor: log.Processor gained its own
+// Enabled method after sdk/log v0.14.0, which the Go 1.23 branch still pins, so
+// there is nothing to delegate to here. The floor check alone still lets the
+// bridge skip building records below the configured severity.
 func (p *severityProcessor) Enabled(ctx context.Context, param log.EnabledParameters) bool {
 	return param.Severity >= p.minSeverity
 }

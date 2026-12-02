@@ -1,4 +1,4 @@
-package otel
+package slogjson
 
 import (
 	"context"
@@ -18,9 +18,9 @@ type jsonHandler struct {
 	pretty bool
 }
 
-// newjsonHandler wraps h so that composite attribute values are emitted
+// NewjsonHandler wraps h so that composite attribute values are emitted
 // as JSON text.
-func newjsonHandler(h slog.Handler, pretty bool) slog.Handler {
+func NewjsonHandler(h slog.Handler, pretty bool) slog.Handler {
 	return jsonHandler{
 		Handler: h,
 		pretty:  pretty,

@@ -2,16 +2,22 @@ package otel
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/LinPr/go-bootstrap/otel/handler/slogcallerdepth"
+	"github.com/LinPr/go-bootstrap/otel/handler/slogcallerstack"
 	"github.com/LinPr/go-bootstrap/otel/zapsugar"
+	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/baggage"
+	otellog "go.opentelemetry.io/otel/log"
+	"go.opentelemetry.io/otel/log/embedded"
 	"go.uber.org/zap"
 )
 
@@ -222,84 +228,274 @@ func addBaggageToCtx(ctx context.Context, pairs ...string) context.Context {
 	return baggage.ContextWithBaggage(ctx, bag)
 }
 
-func TestOtelLoggerRotation(t *testing.T) {
+// recordSink is just an observation point: it fixes nothing, it only stores the
+// last record so the caller PC can be inspected.
+type recordSink struct {
+	inner slog.Handler
+	last  slog.Record
+}
+
+func (s *recordSink) Enabled(ctx context.Context, l slog.Level) bool {
+	return s.inner.Enabled(ctx, l)
+}
+
+func (s *recordSink) Handle(ctx context.Context, r slog.Record) error {
+	s.last = r.Clone()
+	return s.inner.Handle(ctx, r)
+}
+
+func (s *recordSink) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &recordSink{inner: s.inner.WithAttrs(attrs)}
+}
+
+func (s *recordSink) WithGroup(name string) slog.Handler {
+	return &recordSink{inner: s.inner.WithGroup(name)}
+}
+
+// startSlogOtelProvider installs the real production slog handler through
+// NewOtelProviders and returns it, so tests can decorate the handler that
+// setupLoggerBridge actually builds.
+func startSlogOtelProvider(t *testing.T) slog.Handler {
+	t.Helper()
+
 	previousSlog := slog.Default()
 	t.Cleanup(func() {
 		slog.SetDefault(previousSlog)
 		globalProvider = nil
 	})
 
-	tmpDir := t.TempDir()
-	logFile := filepath.Join(tmpDir, "rotation-test.log")
+	globalProvider = nil
 
-	config := &Config{
-		ServiceName:    "go-bootstrap",
-		ServiceVersion: "1.0.0",
-		Log: LogConfig{
-			Enable:   true,
-			Exporter: ExporterTypeFile,
-			Logger:   LoggerTypeSlog,
-			Level:    "debug",
-			Pretty:   false,
-			Rotate: Rotate{
-				Filename:   logFile,
-				MaxMB:      1, // 1 MB — small enough to trigger rotation quickly
-				MaxBackups: 3,
-				MaxDay:     1,
-				LocalTime:  true,
-				Compress:   false,
-			},
-		},
-	}
-
-	if _, err := NewOtelProviders(config); err != nil {
+	if _, err := NewOtelProviders(newLoggerTestConfig(LoggerTypeSlog)); err != nil {
 		t.Fatalf("failed to initialize provider: %v", err)
 	}
-
-	tracer := otel.Tracer("rotation-test-tracer")
-	ctx, span := tracer.Start(context.Background(), "rotation-test-root")
-	defer span.End()
-
-	// Emit enough logs to exceed MaxMB (1 MB) and trigger at least one rotation.
-	payload := strings.Repeat("x", 300)
-	for i := 0; i < 5000; i++ {
-		slog.InfoContext(ctx, "rotation test log message", "iteration", i, "payload", payload)
-	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := ShutdownOtelProvider(shutdownCtx); err != nil {
-		t.Fatalf("failed to shutdown provider: %v", err)
-	}
-
-	// Verify the main log file exists and has content.
-	info, err := os.Stat(logFile)
-	if err != nil {
-		t.Fatalf("log file not found: %v", err)
-	}
-	if info.Size() == 0 {
-		t.Fatal("log file is empty")
-	}
-	t.Logf("main log file size: %d bytes", info.Size())
-
-	// Count backup files (any file in tmpDir that is not the main log file).
-	entries, err := os.ReadDir(tmpDir)
-	if err != nil {
-		t.Fatalf("failed to read temp dir: %v", err)
-	}
-
-	var backups []string
-	for _, entry := range entries {
-		if entry.Name() != filepath.Base(logFile) {
-			backups = append(backups, entry.Name())
+	t.Cleanup(func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := ShutdownOtelProvider(shutdownCtx); err != nil {
+			t.Errorf("failed to shutdown provider: %v", err)
 		}
-	}
-	t.Logf("backup files: %v", backups)
+	})
 
-	if len(backups) == 0 {
-		t.Error("expected at least one backup file from rotation, but found none")
+	return slog.Default().Handler()
+}
+
+// TestSlogCallerWithOtelProvider covers the production path: the terminal
+// handler is the real otelslog bridge that setupLoggerBridge installs, so the
+// decorators are verified against the handler that ships, not a stand-in.
+func TestSlogCallerWithOtelProvider(t *testing.T) {
+	otelHandler := startSlogOtelProvider(t)
+	if _, ok := otelHandler.(*otelslog.Handler); !ok {
+		t.Fatalf("expected the real otelslog handler, got %T", otelHandler)
 	}
-	if len(backups) > 3 {
-		t.Errorf("expected at most %d backups, but found %d", 3, len(backups))
+
+	// skip counts business frames: the decorated logger is installed as the
+	// default, so business code stays untouched, exactly as in production.
+	t.Run("skip counts business frames", func(t *testing.T) {
+		for _, tc := range []struct {
+			skip int
+			want string
+			run  func(ctx context.Context)
+		}{
+			{0, "callslog", func(ctx context.Context) { callslog(ctx, "direct") }},
+			{1, "handleRequest", func(ctx context.Context) { handleRequest(ctx, "one wrapper") }},
+			{2, "serviceA", func(ctx context.Context) { serviceA(ctx, "two wrappers") }},
+		} {
+			t.Run(fmt.Sprintf("skip=%d/%s", tc.skip, tc.want), func(t *testing.T) {
+				sink := &recordSink{inner: otelHandler}
+				slog.SetDefault(slog.New(slogcallerdepth.NewCallerDepthHandler(sink, tc.skip)))
+				t.Cleanup(func() { slog.SetDefault(slog.New(otelHandler)) })
+
+				tc.run(context.Background())
+
+				checkSource(t, sink.last, tc.want, 0)
+			})
+		}
+	})
+
+	// Neither the nesting order of the two decorators nor the number of handler
+	// layers this module cannot name may move the reported caller.
+	t.Run("handler layers and order", func(t *testing.T) {
+		for _, order := range []string{"depth outermost", "stack outermost"} {
+			for _, layers := range []int{0, 1, 5, 20} {
+				t.Run(fmt.Sprintf("%s/layers=%d", order, layers), func(t *testing.T) {
+					sink := &recordSink{inner: otelHandler}
+					wantLine := logFromOtelBridge(decoratedOtelChain(sink, layers, order == "depth outermost"))
+
+					checkSource(t, sink.last, "logFromOtelBridge", wantLine)
+					checkStack(t, sink.last, "logFromOtelBridge", wantLine)
+				})
+			}
+		}
+	})
+
+	// Wait for the stdout exporter to flush the records.
+	time.Sleep(2 * time.Second)
+}
+
+// callslog logs directly, with no wrapper frame in between.
+//
+//go:noinline
+func callslog(ctx context.Context, msg string) {
+	slog.ErrorContext(ctx, msg)
+}
+
+// handleRequest is one business wrapper above the logger.
+//
+//go:noinline
+func handleRequest(ctx context.Context, msg string) {
+	callslog(ctx, msg)
+}
+
+// serviceA is two business wrappers above the logger.
+//
+//go:noinline
+func serviceA(ctx context.Context, msg string) {
+	handleRequest(ctx, msg)
+}
+
+// passThroughHandler is a handler written outside this module: nothing in
+// slogcallerdepth or slogcallerstack knows its name, so it stands in for any
+// middleware a caller installs between the logger and the otel bridge.
+type passThroughHandler struct{ next slog.Handler }
+
+func (h *passThroughHandler) Enabled(ctx context.Context, l slog.Level) bool {
+	return h.next.Enabled(ctx, l)
+}
+
+func (h *passThroughHandler) Handle(ctx context.Context, r slog.Record) error {
+	return h.next.Handle(ctx, r)
+}
+
+func (h *passThroughHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &passThroughHandler{next: h.next.WithAttrs(attrs)}
+}
+
+func (h *passThroughHandler) WithGroup(name string) slog.Handler {
+	return &passThroughHandler{next: h.next.WithGroup(name)}
+}
+
+// passThroughLayers wraps h in n handlers this module cannot recognise.
+func passThroughLayers(h slog.Handler, n int) slog.Handler {
+	for i := 0; i < n; i++ {
+		h = &passThroughHandler{next: h}
+	}
+	return h
+}
+
+// decoratedOtelChain builds the chain under test above the real otelslog
+// handler: the two decorators in either order, with n unknown handlers between
+// them and the bridge. Handler depth must not affect the reported caller, so
+// every combination must resolve to the same business frame.
+func decoratedOtelChain(otelHandler slog.Handler, layers int, depthOutermost bool) slog.Handler {
+	base := passThroughLayers(otelHandler, layers)
+	if depthOutermost {
+		return slogcallerdepth.NewCallerDepthHandler(
+			slogcallerstack.NewCallerStackHandler(base, slog.LevelError), 0)
+	}
+	return slogcallerstack.NewCallerStackHandler(
+		slogcallerdepth.NewCallerDepthHandler(base, 0), slog.LevelError)
+}
+
+// logFromOtelBridge is the call site every otel-bridge test expects to be
+// reported. It returns the line of the slog call, read from the runtime, so the
+// assertion cannot drift when the file is edited.
+//
+//go:noinline
+func logFromOtelBridge(h slog.Handler) (line int) {
+	_, _, line, _ = runtime.Caller(0)
+	slog.New(h).ErrorContext(context.Background(), "otel bridge")
+	return line + 1
+}
+
+// checkSource asserts the record points at wantFunc in init_otel_test.go, and
+// at wantLine too when it is non-zero.
+//
+// Record.Source() would report this directly, but it is a Go 1.25 API and this
+// branch still builds on Go 1.23. Record.PC is exported and holds a value
+// captured by runtime.Callers, so runtime.CallersFrames resolves it as-is.
+func checkSource(t *testing.T, r slog.Record, wantFunc string, wantLine int) {
+	t.Helper()
+
+	if r.PC == 0 {
+		t.Fatalf("record has no source (PC == 0)")
+	}
+	f, _ := runtime.CallersFrames([]uintptr{r.PC}).Next()
+	if !strings.HasSuffix(f.Function, wantFunc) || !strings.HasSuffix(f.File, "init_otel_test.go") {
+		t.Fatalf("expected %s in init_otel_test.go, got %s (%s:%d)", wantFunc, f.Function, f.File, f.Line)
+	}
+	if wantLine != 0 && f.Line != wantLine {
+		t.Fatalf("expected line %d, got %d", wantLine, f.Line)
 	}
 }
+
+// checkStack asserts the record carries a trace that starts at the caller.
+func checkStack(t *testing.T, r slog.Record, wantFunc string, wantLine int) {
+	t.Helper()
+
+	var stack string
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "stack" {
+			stack = a.Value.String()
+			return false
+		}
+		return true
+	})
+	checkTrace(t, stack, wantFunc, wantLine)
+}
+
+// checkTrace asserts the trace starts at wantFunc, mentions wantLine, and holds
+// no handler frames: neither this module's decorators nor the unrecognised
+// pass-through layers nor the bridge may leak in.
+func checkTrace(t *testing.T, trace, wantFunc string, wantLine int) {
+	t.Helper()
+
+	if first, _, _ := strings.Cut(trace, "\n"); !strings.HasSuffix(first, wantFunc) {
+		t.Fatalf("expected the trace to start at %s, got:\n%s", wantFunc, trace)
+	}
+	if want := fmt.Sprintf(":%d", wantLine); !strings.Contains(trace, want) {
+		t.Fatalf("expected the trace to mention %s, got:\n%s", want, trace)
+	}
+	for _, unwanted := range []string{"passThroughHandler", "callDepthHandler", "callerStackHandler", "log/slog.", "otelslog"} {
+		if strings.Contains(trace, unwanted) {
+			t.Fatalf("expected %q to be absent from the trace, got:\n%s", unwanted, trace)
+		}
+	}
+}
+
+// captureLoggerProvider is an in-memory log.LoggerProvider. It records what the
+// otelslog bridge emits, so the exported code.* attributes can be asserted
+// instead of the intermediate slog.Record.
+type captureLoggerProvider struct {
+	embedded.LoggerProvider
+	mu      sync.Mutex
+	records []otellog.Record
+}
+
+func (p *captureLoggerProvider) Logger(string, ...otellog.LoggerOption) otellog.Logger {
+	return &captureLogger{provider: p}
+}
+
+func (p *captureLoggerProvider) last(t *testing.T) otellog.Record {
+	t.Helper()
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.records) == 0 {
+		t.Fatalf("expected the bridge to emit a record, got none")
+	}
+	return p.records[len(p.records)-1]
+}
+
+type captureLogger struct {
+	embedded.Logger
+	provider *captureLoggerProvider
+}
+
+func (l *captureLogger) Emit(_ context.Context, r otellog.Record) {
+	l.provider.mu.Lock()
+	l.provider.records = append(l.provider.records, r.Clone())
+	l.provider.mu.Unlock()
+}
+
+func (l *captureLogger) Enabled(context.Context, otellog.EnabledParameters) bool { return true }

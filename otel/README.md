@@ -3,10 +3,19 @@
 OpenTelemetry for logs, traces, and metrics: one `Config`, pluggable exporters,
 and logger bridges for `slog` and `zap`.
 
-Subpackages: `otel/filelog` (file exporter with rotation), `otel/kv` (typed
-attribute values), `otel/propagation` (span context / baggage from headers),
-`otel/slogbaggage` (baggage as slog attributes), `otel/zapsugar`
-(context-aware `zap.SugaredLogger`).
+Subpackages:
+
+| Package | Purpose |
+| --- | --- |
+| `otel/filelog` | file exporter with rotation |
+| `otel/kv` | typed attribute values |
+| `otel/propagation` | span context / baggage from headers |
+| `otel/handler/slogbaggage` | baggage as slog attributes |
+| `otel/handler/slogcallerdepth` | caller depth for bridge layers |
+| `otel/handler/slogcallerstack` | stack trace attribute above a level |
+| `otel/handler/slogjson` | JSON-encode composite slog attribute values |
+| `otel/processor/severity` | severity floor log processor, `ParseLogLevel` |
+| `otel/zapsugar` | context-aware `zap.SugaredLogger` |
 
 ## Install
 
@@ -112,9 +121,9 @@ logger. `LoggerTypeLogrus` / `LoggerTypeLogr` are accepted but currently
 **no-ops**; any other value fails with `unsupported logger type`.
 
 - slog: created with `otelslog.WithSource(true)` (`code.*` attributes); a
-  `severityProcessor` drops records below `Level`.
+  `severity.NewSeverityProcessor` drops records below `Level`.
 - zap: `zap.IncreaseLevel`, `zap.AddCaller()`, stack traces at `Error`.
-- With `Log.Pretty`, a `jsonHandler` middleware serializes composite
+- With `Log.Pretty`, a `slogjson` handler middleware serializes composite
   struct/map/slice attribute values as JSON (structs lose unexported fields;
   `error` values pass through).
 
@@ -147,6 +156,15 @@ yourself with `promhttp.Handler()`) plus a periodic OTLP reader built from
 `Exporter` / `RemoteAddr` / `IntervalSeconds`. `Exemplars` use
 `exemplar.TraceBasedFilter`. File exporters are rejected for metrics.
 
+The exporter is built with `otlptranslator.NoTranslation`, so instrument names
+reach the registry verbatim (`go.memory.used`, not `go_memory_used`).
+
+Initialization also unregisters the `client_golang` Go and process collectors
+from the default registry. Without that, `client_golang` adds them lazily on the
+first gather and `/metrics` reports `go_memstats_*` / `process_*` next to the
+OTel runtime metrics (`go.memory.used`, `go.goroutine.count`, …). Unregistering
+keeps the runtime metrics the single source for those values.
+
 ### Context-aware logging (zapsugar)
 
 `zapsugar` extracts span context from `context.Context` and passes it to the
@@ -172,6 +190,53 @@ handler := slogbaggage.NewBaggageHandler(
 )
 slog.SetDefault(slog.New(handler))
 ```
+
+### Handler middleware
+
+`otel/handler` holds standalone `slog.Handler` wrappers. They are independent of
+initialization and can wrap any handler:
+
+```go
+import (
+	bslogjson "github.com/LinPr/go-bootstrap/otel/handler/slogjson"
+	bslogdepth "github.com/LinPr/go-bootstrap/otel/handler/slogcallerdepth"
+	bslogstack "github.com/LinPr/go-bootstrap/otel/handler/slogcallerstack"
+)
+
+var h slog.Handler = slog.NewJSONHandler(os.Stdout, nil)
+h = bslogjson.NewjsonHandler(h, true)       // JSON-encode composite attribute values
+h = bslogdepth.NewCallerDepthHandler(h, 0)  // fix caller PC across bridge layers
+h = bslogstack.NewCallerStackHandler(h, slog.LevelError) // stack trace on error+
+// pass nil instead of slog.LevelError to never attach stack traces
+slog.SetDefault(slog.New(h))
+```
+
+Order does not matter between these wrappers, and it also does not matter what
+else is in the chain: `slogcallerdepth` and `slogcallerstack` both locate the
+caller from the record's PC, which `log/slog` captured at the call site, instead
+of skipping handler frames by type name. The reported caller and the top of the
+trace therefore land on the call site in any composition, including chains that
+include middleware written outside this module. The trace is emitted in zap's
+shape (`func` then a tab-indented `file:line`), without the
+`goroutine N [running]:` banner.
+
+### Severity processor
+
+`otel/processor/severity` drops records below a minimum severity before they
+reach the exporter. It is used internally for `Log.Level` and is also usable
+standalone:
+
+```go
+sev, zapLevel, err := severity.ParseLogLevel("warn")
+if err != nil {
+	return err
+}
+processor := severity.NewSeverityProcessor(downstreamProcessor, sev)
+```
+
+`ParseLogLevel` accepts `debug` / `info` / `warn` / `error` (case-insensitive,
+whitespace-trimmed; empty means `info`) and returns both the OTel severity and
+the matching `zapcore.Level`, so the slog and zap paths share one parser.
 
 ### Propagation helpers
 
@@ -209,7 +274,7 @@ Logger types: `LoggerTypeSlog`, `LoggerTypeZap` (implemented);
   exporter. `RemoteAddr` is a full URL for HTTP
   (`http://host:4318/v1/logs`) and `host:port` for gRPC (`host:4317`).
 - **File exporter**: log-only. `Pretty` does not indent file output; it only
-  controls the slog `jsonHandler` (which affects every exporter).
+  controls the slog `slogjson` middleware (which affects every exporter).
 
 ## Helpers
 
@@ -243,6 +308,11 @@ exporter, err := filelog.New(
 | `kv.FromNameValue(key string, value any)` | Typed `attribute.KeyValue` |
 | `propagation.ExtractPropagationsFromRequestHeader(http.Header)` | Span context + baggage |
 | `propagation.UnmarshalSpanContextConfig([]byte, *trace.SpanContextConfig)` | Rebuild span context config from JSON |
+| `severity.ParseLogLevel(string)` | Level string → OTel severity + `zapcore.Level` |
+| `severity.NewSeverityProcessor(log.Processor, otellog.Severity)` | Severity floor processor |
+| `slogjson.NewjsonHandler(slog.Handler, bool)` | JSON-encode composite attribute values |
+| `slogcallerdepth.NewCallerDepthHandler(slog.Handler, int)` | Correct caller PC across bridge layers |
+| `slogcallerstack.NewCallerStackHandler(slog.Handler, slog.Leveler)` | Add a `stack` attribute at or above a level |
 
 ## Testing
 
