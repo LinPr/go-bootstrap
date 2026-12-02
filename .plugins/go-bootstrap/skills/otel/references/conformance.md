@@ -33,9 +33,8 @@ readiness, run the service against it, stop, convert to Markdown:
 bash scripts/weaver_check.sh -c '<command that starts the service>' -o ./otel-report
 ```
 
-It exports `BS_OTEL_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
-`OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and `OTEL_EXPORTER_OTLP_INSECURE=true` to the
-service. **A real service should not read them** (see hard rule 9 in SKILL.md): the
+It exports **nothing** to the service. A real service must not read
+`BS_OTEL_ENDPOINT` / `OTEL_EXPORTER_OTLP_*` (see hard rule 9 in SKILL.md): the
 default integration keeps exporters in the config file. So the `-c` command must
 point the service at a **throwaway config** whose observability block uses
 `exporter = "grpc"` and `remote_addr = "127.0.0.1:<port>"` for all three signals.
@@ -66,11 +65,8 @@ bash scripts/weaver_check.sh -c "MYAPP -config $cfg" -o ./otel-report
 Adapt the key names to the service's own schema; the point is a copy with the
 exporter set to `grpc` and the endpoint pointing at the harness port.
 
-If instead the service already supports an env switch (`example/otelconf`'s
-`BS_OTEL_ENDPOINT`), the `-c` command can rely on it — but that switch is the
-example's own harness aid, not something to add to a real service just for weaver. A
-service that reads neither keeps its file's exporters, exports to stdout, and the
-harness correctly reports that it measured nothing. Pass `-d` to change the
+If the service reads neither, it keeps its file's exporters, exports to stdout, and
+the harness correctly reports that it measured nothing. Pass `-d` to change the
 inactivity timeout, `-p` to move the OTLP port (the admin port follows at `-p + 3`).
 
 Exit status: `0` report produced, `1` the harness failed **or the service exited

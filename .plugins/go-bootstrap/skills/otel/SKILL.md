@@ -68,12 +68,11 @@ to tell the user what to fix next, not to claim the work is clean.
 9. **Configuration comes from the service's config file, never from env vars added to
    business code.** The service already has a loader (toml, yaml, flags, a config
    centre); the observability block is another section in that file. Do **not** add
-   `os.Getenv("BS_OTEL_ENDPOINT")` / `OTEL_EXPORTER_OTLP_*` reads to the service so a
-   test harness can redirect exporters — that is a second, undocumented config channel
-   that production inherits silently. When a tool needs a different endpoint (weaver,
-   an e2e test), point the service at a **generated throwaway config file** with
-   `-config <path>` instead. `example/otelconf`'s `BS_OTEL_ENDPOINT` exists only for
-   the example's own harness; do not copy it into a real service.
+   `os.Getenv` reads for observability so a test harness can redirect exporters —
+   that is a second, undocumented config channel that production inherits silently.
+   When a tool needs a different endpoint (weaver, an e2e test), point the service at
+   a **generated throwaway config file** with `-config <path>` instead.
+   `example/otelconf` follows this too: it reads no environment variable at all.
 
 ## Context propagation
 
@@ -565,9 +564,8 @@ Only after Phase 5 is green:
   service's settings layer, but only if the user asked for it — see hard rule 9. The
   default integration reads the endpoint from the config file like every other
   setting.
-- `scripts/weaver_check.sh` and the examples set `BS_OTEL_ENDPOINT`. A real service
-  does **not** read it. For the weaver run, generate a throwaway config file that
-  points the exporters at `127.0.0.1:<port>` and start the service with
+- `scripts/weaver_check.sh` exports **nothing** to the service. Generate a throwaway
+  config file that points the exporters at `127.0.0.1:<port>` and start the service with
   `-config <that file>` (see `references/conformance.md`).
 
 ### Production config — deliver it, do not leave the service on stdout

@@ -195,13 +195,13 @@ exit `2` as "report produced, findings exist".
 
 ## 26. Do not add an env-var config channel just to make a harness work
 
-A config-driven service must stay config-driven. Adding
-`os.Getenv("BS_OTEL_ENDPOINT")` / `OTEL_EXPORTER_OTLP_*` reads to business code so
-`weaver_check.sh` or an e2e test can redirect exporters creates a second, undocumented
-way to configure telemetry — and production inherits it silently, which is exactly the
-kind of hidden switch an on-call engineer cannot find. Point the tool at a throwaway
-config file instead (`-config /tmp/otel-weaver.toml`). The only legitimate env override
-is one the **user** asked for, wired in their settings layer and documented.
+A config-driven service must stay config-driven. Adding `os.Getenv` reads to business
+code so `weaver_check.sh` or an e2e test can redirect exporters creates a second,
+undocumented way to configure telemetry — and production inherits it silently, which
+is exactly the kind of hidden switch an on-call engineer cannot find. Point the tool
+at a throwaway config file instead (`-config /tmp/otel-weaver.toml`). The only
+legitimate env override is one the **user** asked for, wired in their settings layer
+and documented. `example/otelconf` and `scripts/weaver_check.sh` both work this way.
 
 ## 27. stdout is a debug exporter, not a deployment
 

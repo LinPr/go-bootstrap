@@ -6,8 +6,9 @@
 #   bash scripts/weaver_check.sh -c './bin/api' -d 45 -o ./otel-report
 #
 # Options:
-#   -c CMD    command that runs the service (required); it must honour
-#             BS_OTEL_ENDPOINT or OTEL_EXPORTER_OTLP_* pointing at us
+#   -c CMD    command that runs the service (required); it must point its
+#             exporters at our OTLP port, normally by passing a generated config
+#             file with the service's own flag (e.g. -config /tmp/otel-weaver.toml)
 #   -d SEC    inactivity timeout for weaver (default 30)
 #   -o DIR    output directory (default ./otel-report)
 #   -r REG    registry reference (default: upstream semantic conventions)
@@ -106,12 +107,11 @@ for _ in $(seq 1 120); do
   sleep 1
 done
 
-echo "step=service env=BS_OTEL_ENDPOINT=127.0.0.1:$OTLP_PORT"
-BS_OTEL_ENDPOINT="127.0.0.1:$OTLP_PORT" \
-OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:$OTLP_PORT" \
-OTEL_EXPORTER_OTLP_PROTOCOL=grpc \
-OTEL_EXPORTER_OTLP_INSECURE=true \
-  bash -c "$CMD"
+echo "step=service otlp_port=127.0.0.1:$OTLP_PORT"
+# No environment variables are exported to the service on purpose: the endpoint
+# belongs in the config file the -c command passes, so the harness cannot
+# introduce a config channel that production would inherit silently.
+bash -c "$CMD"
 svc_status=$?
 echo "step=service_finished status=$svc_status"
 
