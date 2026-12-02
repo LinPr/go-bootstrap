@@ -35,11 +35,43 @@ bash scripts/weaver_check.sh -c '<command that starts the service>' -o ./otel-re
 
 It exports `BS_OTEL_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and `OTEL_EXPORTER_OTLP_INSECURE=true` to the
-service. The service has to read at least one of them — the generated wrapper and
-`example/otelconf` read `BS_OTEL_ENDPOINT`; a service that reads none keeps the
-exporters from its file, exports to stdout, and the harness correctly reports
-that it measured nothing. Pass `-d` to change the inactivity timeout, `-p` to move
-the OTLP port (the admin port follows at `-p + 3`).
+service. **A real service should not read them** (see hard rule 9 in SKILL.md): the
+default integration keeps exporters in the config file. So the `-c` command must
+point the service at a **throwaway config** whose observability block uses
+`exporter = "grpc"` and `remote_addr = "127.0.0.1:<port>"` for all three signals.
+Generate it for the run. A `sed` that rewrites existing keys is fragile — the key may
+not be present yet (it is a comment until the collector is wired). Append the block
+after the file's `[observability]` section instead, since a later key wins with the
+service's loader, or write a dedicated minimal config:
+
+```bash
+PORT=14317
+cfg=/tmp/otel-weaver.toml
+# Drop any existing per-signal exporter/remote_addr keys (BurntSushi/toml rejects
+# duplicate keys), then append the override block after [observability].
+grep -vE '^(log|trace|metric)\.(exporter|remote_addr) *=' configs/dev.toml > "$cfg"
+cat >> "$cfg" <<EOF
+
+# weaver harness: point all signals at the local OTLP/gRPC listener.
+log.exporter = "grpc"
+log.remote_addr = "127.0.0.1:$PORT"
+trace.exporter = "grpc"
+trace.remote_addr = "127.0.0.1:$PORT"
+metric.exporter = "grpc"
+metric.remote_addr = "127.0.0.1:$PORT"
+EOF
+bash scripts/weaver_check.sh -c "MYAPP -config $cfg" -o ./otel-report
+```
+
+Adapt the key names to the service's own schema; the point is a copy with the
+exporter set to `grpc` and the endpoint pointing at the harness port.
+
+If instead the service already supports an env switch (`example/otelconf`'s
+`BS_OTEL_ENDPOINT`), the `-c` command can rely on it — but that switch is the
+example's own harness aid, not something to add to a real service just for weaver. A
+service that reads neither keeps its file's exporters, exports to stdout, and the
+harness correctly reports that it measured nothing. Pass `-d` to change the
+inactivity timeout, `-p` to move the OTLP port (the admin port follows at `-p + 3`).
 
 Exit status: `0` report produced, `1` the harness failed **or the service exited
 non-zero or emitted no telemetry**, `2` violations found and the report still
@@ -119,6 +151,9 @@ Fill in by hand:
 - the exact module versions added, and the Go version the integration was built
   and validated on
 - the ctx-propagation changes, including any `context.Background()` left on purpose
+- the **production exporter** block and where it lives, and that no env vars were
+  added to business code
+- the Phase 9 review table (observations, proposed changes, decisions)
 - for each finding group: fix now, defer, or accept with a reason
 
 Do not delete findings you disagree with. If the team deliberately uses a name the

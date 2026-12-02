@@ -1,13 +1,17 @@
 // Package observability holds this service's OpenTelemetry settings and the
 // mapping onto the library's Config.
 //
-// Generated from the go-bootstrap skill. Two things are deliberate:
+// Generated from the go-bootstrap skill. Three things are deliberate:
 //
 //   - there is no Init wrapper. main calls bsotel.NewOtelProviders once, with
 //     the result of Settings.ToOtel().
 //   - there is no config parser here, and no struct tags. How the values get
-//     into Settings is the service's existing decision (viper, yaml, toml, env
-//     vars, flags, a config centre). Fill them there and call ToOtel.
+//     into Settings is the service's existing decision (viper, yaml, toml, flags,
+//     a config centre). Fill them there and call ToOtel.
+//   - there is no environment-variable read here for the exporter endpoint. The
+//     endpoint comes from the same config file as everything else. Do not add a
+//     BS_OTEL_ENDPOINT / OTEL_EXPORTER_OTLP_* override to business code; point a
+//     harness at a throwaway config file instead.
 //
 // The library itself does no deserialization: bsotel.Config has no tags either.
 package observability
@@ -18,7 +22,12 @@ import (
 	"time"
 
 	bsotel "github.com/LinPr/go-bootstrap/otel"
-	"github.com/LinPr/go-bootstrap/otel/handler/slogbaggage"
+	// Import path depends on the branch this service pins, see
+	// references/capability-matrix.md:
+	//   @main      github.com/LinPr/go-bootstrap/otel/handler/slogbaggage
+	//   @go-1.23   github.com/LinPr/go-bootstrap/otel/slogbaggage
+	// The argument form (NewBaggageHandler, WithBaggageMembers) is the same.
+	bslogbaggage "github.com/LinPr/go-bootstrap/otel/handler/slogbaggage"
 )
 
 // Settings are the observability values the service supplies at startup.
@@ -169,9 +178,9 @@ func (s *Settings) InitLogging() {
 		return
 	}
 	slog.SetDefault(slog.New(
-		slogbaggage.NewBaggageHandler(
+		bslogbaggage.NewBaggageHandler(
 			slog.Default().Handler(),
-			slogbaggage.WithBaggageMembers(s.BaggageMembers...),
+			bslogbaggage.WithBaggageMembers(s.BaggageMembers...),
 		),
 	))
 }

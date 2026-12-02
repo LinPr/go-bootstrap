@@ -36,6 +36,9 @@ correlation id) in Phase 2, and put the answer in the service's config rather th
 literal here.
 
 ```go
+// Import path by branch (see references/capability-matrix.md):
+//   @main      github.com/LinPr/go-bootstrap/otel/handler/slogbaggage
+//   @go-1.23   github.com/LinPr/go-bootstrap/otel/slogbaggage
 import bsslogbaggage "github.com/LinPr/go-bootstrap/otel/handler/slogbaggage"
 
 if members := cfg.Observability.Log.BaggageMembers; len(members) > 0 {
@@ -115,3 +118,10 @@ use the `Context` variants: `slog.InfoContext`, `zapsugar.Infow(ctx, ...)`).
 
 If `trace_id` is all zeros, the call site is not passing a context that carries the
 span. Fix the call site, not the exporter.
+
+**The stdout log record is an OTLP JSON envelope, not a flat object.** The record's
+top level has `Timestamp`, `Severity`, `Body.{Type,Value}`, `Attributes[]` and
+`TraceID`; business attributes (including baggage members) are entries in
+`Attributes`, not top-level keys. When asserting automatically, parse the JSON and read
+`TraceID` and the `Attributes` list — do not grep for `"trace_id":"…"`, which never
+matches this shape. `scripts/verify_trace.py` already parses it correctly.

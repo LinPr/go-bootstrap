@@ -192,3 +192,29 @@ Two failure modes cost time:
 the normal outcome for a first integration. Use `--fail-on none` (or the exit-code
 handling in `scripts/weaver_check.sh`) so the report is written regardless, and treat
 exit `2` as "report produced, findings exist".
+
+## 26. Do not add an env-var config channel just to make a harness work
+
+A config-driven service must stay config-driven. Adding
+`os.Getenv("BS_OTEL_ENDPOINT")` / `OTEL_EXPORTER_OTLP_*` reads to business code so
+`weaver_check.sh` or an e2e test can redirect exporters creates a second, undocumented
+way to configure telemetry — and production inherits it silently, which is exactly the
+kind of hidden switch an on-call engineer cannot find. Point the tool at a throwaway
+config file instead (`-config /tmp/otel-weaver.toml`). The only legitimate env override
+is one the **user** asked for, wired in their settings layer and documented.
+
+## 27. stdout is a debug exporter, not a deployment
+
+The wiring gates parse stdout, so the first pass uses it. That does not mean the
+integration is done: a production service pushes to a collector over `http` or `grpc`.
+Finish by writing the production exporter config (per-signal URLs for `http`, one
+`host:port` for `grpc`) and showing it in the hand-off, keeping the stdout block as a
+commented local-development variant. A hand-off that leaves the service exporting to
+stdout has shipped a debug build.
+
+## 28. Otelgorm's emitted metric names are not the stable DB conventions
+
+`otelgorm`/`otelsql` emit `go.sql.connections_*`, while the stable conventions use
+`db.client.connections.*`. Weaver reports them as `missing_metric` by design. That is
+the measurement being correct, not a defect; do not "fix" it by renaming instruments
+the library owns. Record it as an accepted finding tied to the library version.

@@ -10,11 +10,15 @@ You are wiring an **existing Go service** to `github.com/LinPr/go-bootstrap`. Wo
 phases. Each phase has a gate; do not start the next phase until the gate passes.
 After Phase 2, do not write code until the user confirms the plan.
 
-The integration has two halves and both are mandatory:
+The integration has three parts and all are mandatory:
 
-1. **Instrument** (Phases 3–7) — emit logs, traces and metrics.
+1. **Instrument** (Phases 3–7) — emit logs, traces and metrics, and leave the service
+   on a production exporter rather than stdout.
 2. **Conform** (Phase 8) — measure the telemetry against the OpenTelemetry semantic
    conventions and hand the user a written report.
+3. **Review** (Phase 9) — name what the existing code should change next (a shared
+   HTTP client factory, context carried once, duplicated wiring) and let the user
+   decide; do not refactor it inside this change.
 
 A finished integration that was never measured is not finished. The report is a
 deliverable even when the service has violations, and it usually will: the point is
@@ -61,6 +65,15 @@ to tell the user what to fix next, not to claim the work is clean.
    no recipe, stop at Phase 2 and ask. Do not silently swap in a lookalike package.
 8. **Do not touch unrelated code.** No renames, no formatting sweeps, no dependency
    upgrades beyond what the plan lists.
+9. **Configuration comes from the service's config file, never from env vars added to
+   business code.** The service already has a loader (toml, yaml, flags, a config
+   centre); the observability block is another section in that file. Do **not** add
+   `os.Getenv("BS_OTEL_ENDPOINT")` / `OTEL_EXPORTER_OTLP_*` reads to the service so a
+   test harness can redirect exporters — that is a second, undocumented config channel
+   that production inherits silently. When a tool needs a different endpoint (weaver,
+   an e2e test), point the service at a **generated throwaway config file** with
+   `-config <path>` instead. `example/otelconf`'s `BS_OTEL_ENDPOINT` exists only for
+   the example's own harness; do not copy it into a real service.
 
 ## Context propagation
 
@@ -95,8 +108,15 @@ It prints `key=value` lines. Read:
   (`gorm`, `redis`, `mongo`, `mongo2`, `kafka`, `sqlx`, `pgx`, `mysql`, `kafka-sarama`,
   `amqp`, `elastic`)
 - `instrumented` — what is already wired, so a second run is incremental
+- **Review hints** (Phases 9 use them, not the plan): `http_clients_constructed`,
+  `with_context_calls`, `slog_set_default_calls`, `metrics_handler_sites`. A count
+  above one on the client or handler fields usually means a shared factory or a single
+  `/metrics` owner is worth proposing later.
 
-Also open `go.mod`, the `main` package, and the existing config loading.
+Also open `go.mod`, the `main` package, and the existing config loading. Confirm the
+service has a **config file** loader; if it reads env vars only, the plan must extend
+that loader's schema (or accept values as parameters), never add new env reads (hard
+rule 9).
 
 **A second run is incremental.** `detect.sh` reports `instrumented=` for exactly this
 reason: if it lists `otelhttp` or `go-bootstrap`, part of the work is already done.
@@ -185,19 +205,33 @@ The third-party client instrumentation has its own versions; take them from
 
 ## Phase 2 — Signals, libraries, plan, then stop
 
-Ask the user which signals they want. Do not assume "all three":
+### Ask with one item per question
 
-- **logs** — the cheapest win, and the one that makes a trace useful. Default yes.
-- **traces** — needs a collector or backend. Default yes if they have one.
-- **metrics** — needs a scrape endpoint or push target. Default yes only if asked for.
+Use the question tool with **one question per decision**, and let a question carry
+several items only when the answer is genuinely a set (a multi-select). Do not encode
+three independent signals as three options of one single-select question — the user
+then has to guess that "logs + traces" is a bundled choice, and a fourth signal or a
+metric sub-decision has nowhere to go.
 
-A service that only wants logs is a valid, finished integration. Record the answer in
-the plan and make the mapping reflect it (`Log.Enable`, `Trace.Enable`,
-`Metric.Enable`), so the disabled signals are off on purpose rather than zero-valued.
-The conformance report must then state which signals were out of scope — otherwise
-every missing metric looks like a defect.
+Shape the questions like this:
 
-Also ask, because each answer changes the size of the diff:
+- **Signals** — a multi-select with one option per signal: `logs`, `traces`,
+  `metrics`. The user ticks what they want; nothing is bundled into compound options.
+  Say which signal you recommend and why, in the option description.
+- **Go directive** — single-select, only when it must change (1.22 or lower): upgrade
+  to the minimum `go-bootstrap` needs, or stop. Name the exact current value.
+- **Log baggage headers** — free text / single question. Empty is valid.
+- **Instrumentation depth** — a multi-select with one option per boundary
+  (`server span`, each outbound client family, `gorm`, ...), or a single-select over
+  named depths only if the depths really are exclusive. Prefer the former.
+
+The same rule applies to every later question: one decision per question, and
+multi-select when the answer can include more than one item. Do not write options
+like "logs + traces" or "server + client + gorm" that merge independent choices.
+
+### Then: a plan file, a chat summary, and the risks
+
+Ask, because each answer changes the size of the diff:
 
 - **Which request headers should appear on every log record?** (a request id, a tenant
   id, a correlation id). Do not guess — the name depends on the service's gateway.
@@ -210,13 +244,24 @@ Also ask, because each answer changes the size of the diff:
   existing metric names may change. Renaming to conformant OTel names breaks
   dashboards and alerts, so it needs an explicit yes. When `Metric.Enable` is false,
   touch nothing at all.
+- **Which production exporter does each signal use?** `stdout` is only for the first
+  wiring pass; production pushes to a collector over `http` or `grpc`. Ask now, so
+  the plan can carry a production config alongside the debug one (see "Production
+  config" below). If the user does not know yet, default the plan to `http` with a
+  placeholder collector URL and say it must be filled before deploy.
 
-Then write the plan to **`otel-report/integration-plan.md`** and wait for
-confirmation. Writing it to a file rather than leaving it in the conversation is what
-makes Phase 8 cheap: the report's scope and library table are already decided here, so
-they are copied instead of reconstructed from memory. It must state:
+Then write the plan to **`otel-report/integration-plan.md`**, and **in the same
+message, print a short summary of the plan in the conversation** — not only a path to
+the file. The user should be able to judge the plan without opening it. The chat
+summary lists, in a few bullets:
 
-- which signals are enabled, and which exporter each uses
+- what changes, grouped by file/area (one line each)
+- what the result will look like (which spans, which log fields, which metrics)
+- the risks and open questions (next section)
+
+The plan file itself must state:
+
+- which signals are enabled, and which exporter each uses (debug and production)
 - which modules will be added, with the exact pseudo-versions
 - **the third-party library table**: library, version, recipe available yes/no, and
   the decision (instrument / skip / ask again later)
@@ -231,11 +276,33 @@ they are copied instead of reconstructed from memory. It must state:
 - what the operator must supply (endpoint, headers, `/metrics` exposure)
 - what is explicitly out of scope
 
-Gate: `otel-report/integration-plan.md` exists and the user has approved it. Creating
-the file is part of the plan; do not start Phase 3 before the approval.
+### Risks — state them, and let the user decide
 
-For a first integration, prefer `stdout` exporters for everything. Switching to
-`http`/`grpc` is Phase 6, after the wiring is proven.
+A plan is not ready until it names what can go wrong and who owns the decision. Put a
+"风险" section in the plan and in the chat summary. Cover at least:
+
+- **Changing the `go` directive** (a module-wide declaration; the service's own build
+  and CI must produce that toolchain).
+- **New dependencies** and the transitive upgrades they drag in (an OTel SDK update
+  can bump `google.golang.org/grpc`, `golang.org/x/net`, etc.).
+- **Context propagation gaps**: a function that does I/O without a `ctx` needs its
+  signature changed, and every caller with it. Say how many.
+- **Instrumentation that emits more than asked**: `otelgorm` pulls `otelsql` metrics;
+  a metrics-declined service must add `WithoutMetrics()`.
+- **Exporter switch risk**: moving from `stdout` to a collector is the change most
+  likely to silently drop telemetry; the plan must schedule a re-check after it.
+- **Dashboard/alert impact** if any metric is renamed.
+
+For each risk, say whether the default plan proceeds anyway and why, or whether it
+needs the user's answer. Do not decide an invasive one silently.
+
+Gate: `otel-report/integration-plan.md` exists, the chat summary was printed, the
+risks were listed, and the user has approved. Creating the file is part of the plan;
+do not start Phase 3 before the approval.
+
+For a first integration, prefer `stdout` exporters for everything while wiring. But
+the plan must also include the **production config** (Phase 6) — see "Production
+config" below — so the user is not left with a service that only logs to stdout.
 
 ## Phase 3 — Configure and initialize, without a wrapper
 
@@ -274,6 +341,9 @@ values across as parameters when the service has no config file at all. Concrete
 - if there is no configuration layer, take the values as function parameters and
   skip the file entirely
 - never add a config dependency to `go.mod` for this integration alone
+- **never introduce a new environment variable into business code.** Preserving an
+  existing env-driven loader is fine; adding `os.Getenv` reads for observability (or
+  for a test harness) is not — the config file is the single source (hard rule 9).
 
 `example/otelconf` uses `gopkg.in/yaml.v3` only because the example has no other
 loader; it is one possible shape, not the required one. Reuse its structure — a
@@ -490,16 +560,32 @@ Only after Phase 5 is green:
   implying TLS works.
 - Metrics always register a Prometheus reader as well, so either expose `/metrics`
   with `promhttp.Handler()` or tell the user they can ignore it.
-- The canonical OTLP environment variables (`OTEL_EXPORTER_OTLP_ENDPOINT`,
-  `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_INSECURE`) are what a platform
-  team will set. **The modules do not read them**: `NewOtelProviders` takes explicit
-  `RemoteAddr`/`Headers` fields, so honour these variables in the service's own
-  settings layer if the platform team expects them — that is, read them in `Load`
-  and apply them before mapping onto `bsotel.Config`. Neither the template nor
-  `example/otelconf` maps them; the example adds a `BS_OTEL_ENDPOINT` override only
-  so `scripts/weaver_check.sh` can point it at its OTLP listener. Copying that
-  override into a real service is
-  fine; claiming the variables work without wiring them is not.
+- **Exporter settings live in the config file, not in the service's env reads.** If a
+  platform team insists on `OTEL_EXPORTER_OTLP_*`, the mapping belongs in the
+  service's settings layer, but only if the user asked for it — see hard rule 9. The
+  default integration reads the endpoint from the config file like every other
+  setting.
+- `scripts/weaver_check.sh` and the examples set `BS_OTEL_ENDPOINT`. A real service
+  does **not** read it. For the weaver run, generate a throwaway config file that
+  points the exporters at `127.0.0.1:<port>` and start the service with
+  `-config <that file>` (see `references/conformance.md`).
+
+### Production config — deliver it, do not leave the service on stdout
+
+The first wiring pass exports to `stdout` so the gates can parse it. That is a debug
+setting, not a deployment. Before handing off, write a **production-ready config
+block** for the signals the user enabled, using the exporter they named in Phase 2:
+
+- `http`: full per-signal URLs (`http://<collector>:4318/v1/logs`, `/v1/traces`,
+  `/v1/metrics`).
+- `grpc`: one `host:port` (`<collector>:4317`).
+- fill `headers` if the collector needs auth, and repeat it for each signal
+- `log.pretty: false`, a real `log.level`
+- `metric.interval_seconds` and `enable_runtime_metrics` as agreed
+
+Write it into the service's config files (or a `configs/*.prod.*` variant the service
+already uses) and show the block in the hand-off. Keep the stdout block available as
+a commented-out local-development variant rather than deleting it.
 
 Gate: telemetry shows up in the collector, and `/metrics` responds if exposed.
 
@@ -529,8 +615,9 @@ own query UI and say in the hand-off that the gate was checked by eye there. Do
 not point it at a collector dump and treat the exit code as meaningful.
 
 If the collector has a query UI, use it; if not, point the service at a temporary
-`OTEL_EXPORTER_OTLP_*`-speaking receiver (the weaver listener from Phase 8 works)
-and read the spans there.
+OTLP receiver (the weaver listener from Phase 8 works) by giving it a throwaway config
+file with the exporter set to `grpc` and `remote_addr = 127.0.0.1:<port>`, and read the
+spans there. Do not add an env-var switch to the service just to do this.
 
 Gate: the same assertions that passed in Phase 4 and Phase 5 still pass with the
 collector exporter.
@@ -563,17 +650,46 @@ Never write a clean conformance result you did not measure.
 Gate: `./otel-report/otel-conformance-report.md` exists, states honestly whether
 weaver ran, and the user has read the finding groups.
 
+## Phase 9 — Review what the code should change next
+
+Instrumenting the code as it is today is the right scope for the first pass (hard
+rule 8). It is still the integrator's job to notice where the existing structure made
+the instrumentation awkward, and to say so — as a **suggestion with a decision the
+user owns**, never as an unrequested refactor in this change.
+
+Look for, at minimum:
+
+- **Many `http.Client` values built the same way.** Nine clients that each do
+  `&http.Client{Timeout: x, Transport: bshttp.NewHttpClientOtelTransport(nil)}` should
+  share one constructor (one transport, one place to set proxy/retry/otel). Record it
+  as "one shared client factory" and ask.
+- **Per-call `WithContext(ctx)` scattered across hundreds of repo methods** while the
+  repo already has a `scoped(ctx, ...)` helper — say whether the helper should carry
+  the context once.
+- **Package-level `slog.Info` in request paths** that only the migration pass could
+  not give a `ctx` — list them and propose threading a context.
+- **Repeated observability wiring** (two places that call `slog.SetDefault`, two
+  `/metrics` handlers, a bridge installed twice on a second run).
+
+For each, state: the current shape, why the instrumentation made it visible, the
+proposed change, and the cost (files touched, risk). Then ask whether to do it now,
+as a follow-up, or not at all. Do not do it silently in this change.
+
+Gate: the review list was shown to the user and each item has an answer.
+
 ## Final hand-off
 
 Report:
 
 - modules and exact versions added, and the Go version validated against
 - files changed
-- config keys and environment variables added
-- which signals are enabled, with which exporter, and which were declined in Phase 2
+- config keys added (and confirm **no** env vars were added to business code)
+- which signals are enabled, with which **debug and production** exporter, and which
+  were declined in Phase 2
 - third-party clients: version, instrumented or not, and why
 - the ctx-propagation changes made, and any `context.Background()` left on purpose
 - the conformance report path, plus the three or four finding groups that matter most
+- the Phase 9 review list, with each item's answer
 - anything the collector or platform team must confirm
 - any place where the installed API differed from this skill
 

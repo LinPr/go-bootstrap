@@ -110,10 +110,25 @@ its option names at least once.
 
 | Client | Instrumentation package | Version | Recipe |
 | --- | --- | --- | --- |
-| `gorm.io/gorm` | `github.com/uptrace/opentelemetry-go-extra/otelgorm` | `v0.4.0` | `recipes/gorm.md` |
+| `gorm.io/gorm` | `github.com/uptrace/opentelemetry-go-extra/otelgorm` | **see the Go floor table below** | `recipes/gorm.md` |
 | `redis/go-redis/v9` | `github.com/redis/go-redis/extra/redisotel/v9` | same version as `go-redis` | `recipes/redis.md` |
 | `twmb/franz-go` | `github.com/twmb/franz-go/plugin/kotel` | `v1.7.1` | `recipes/kafka-franz-go.md` |
 | `go.mongodb.org/mongo-driver` | `go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/mongo/otelmongo` | `v0.72.0` | `recipes/mongo.md` |
+
+`otelgorm`'s latest release is **not** usable on a `@go-1.23` service. Its `go.mod` is
+the authority, and it has moved past 1.23:
+
+| `otelgorm` | `go.mod` says | gorm | otel | Use it when |
+| --- | --- | --- | --- | --- |
+| `v0.3.0` | `go 1.22` | `v1.25.10` | `v1.27.0` | service is on `@go-1.23` **and** gorm 1.25.x |
+| `v0.4.0` | `go 1.26.0` | `v1.31.2` | `v1.47.0` | service is on `@main` (Go ≥ 1.26) |
+
+Pick the row that matches the service's **existing** gorm, not the newest tag: `go get
+otelgorm@v0.4.0` on a 1.23 service asks for a toolchain upgrade and drags gorm
+forward, which is the upgrade pitfall 12 forbids. The API used by the recipe
+(`NewPlugin`, `WithDBName`, `WithoutQueryVariables`, `WithoutMetrics`) is identical in
+both, so the generated code does not change — only the pinned version does. Record the
+chosen version and why in the plan and the report.
 
 Two constraints that are not negotiable:
 

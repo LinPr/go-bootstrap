@@ -179,4 +179,22 @@ grep -rqs 'otelmongo' --include='*.go' . && inst="$inst otelmongo"
 grep -rqs 'kotel\|kotelkafka' --include='*.go' . && inst="$inst kotel"
 echo "instrumented=$(echo "$inst" | xargs)"
 
+# --- Review hints for Phase 9 ------------------------------------------------
+# These feed the "what should the code change next" review. They are counts, not
+# verdicts: a count above one usually means a shared constructor is worth asking
+# about, but the integrator decides.
+clients=$(grep -rh --include='*.go' -E '&http\.Client\{' . 2>/dev/null | wc -l | xargs)
+echo "http_clients_constructed=$clients"
+
+# Per-call WithContext versus repo-level helpers: high WithContext count with a
+# scoped(ctx, ...) helper already present suggests the helper could carry it.
+withctx=$(grep -rh --include='*.go' 'WithContext(ctx)' . 2>/dev/null | wc -l | xargs)
+echo "with_context_calls=$withctx"
+
+setdefault=$(grep -rh --include='*.go' 'slog\.SetDefault' . 2>/dev/null | wc -l | xargs)
+echo "slog_set_default_calls=$setdefault"
+
+metrics_handlers=$(grep -rh --include='*.go' -E 'promhttp\.Handler\(\)|/metrics' . 2>/dev/null | wc -l | xargs)
+echo "metrics_handler_sites=$metrics_handlers"
+
 echo "done=1"
