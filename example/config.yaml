@@ -1,0 +1,72 @@
+# The observability block is top-level: nothing wraps it, and the service's other
+# configuration sections sit beside it, not around it.
+observability:
+  service_name: go-bootstrap-example
+  service_version: 0.1.0
+
+  trace:
+    enable: true
+    exporter: stdout        # stdout | http | grpc
+    # HTTP takes a full signal URL; gRPC takes host:port.
+    # remote_addr: http://127.0.0.1:4318/v1/traces
+    # remote_addr: 127.0.0.1:4317
+    # headers:
+    #   Authorization: Basic <token>
+    pretty: false
+    sampling_ratio: 1.0
+
+  metric:
+    enable: true
+    exporter: stdout        # stdout | http | grpc
+    # remote_addr: http://127.0.0.1:4318/v1/metrics
+    # headers:
+    #   Authorization: Basic <token>
+    pretty: false
+    interval_seconds: 30
+    enable_runtime_metrics: true
+    cardinality_limit: 2000
+    # A Prometheus reader is always registered by the library, in addition to the
+    # exporter above. Serve it yourself if you want /metrics; no exporter value
+    # turns it off.
+
+  log:
+    enable: true
+    logger: slog            # slog is the supported bridge
+    exporter: stdout        # stdout | http | grpc | file | file_json | file_otlp_json
+    level: debug            # debug | info | warn | error
+    pretty: false
+    attribute_count_limit: 128
+    # Baggage members copied onto every log record. They are the request headers
+    # this service's gateway sets and that anything worth correlating logs to.
+    # Leave the list empty to write no request headers into logs.
+    baggage_members:
+      - x-request-id
+      - x-tenant-id
+    rotate:                 # file exporters only
+      filename: stdout
+      max_mb: 1024
+      max_day: 1
+      max_backups: 7
+      local_time: true
+      compress: true
+
+# The backing stores the server opens. These are the server's own settings, not
+# part of the observability library, which knows nothing about databases. Each
+# client is instrumented where it is created, so enabling one is all it takes.
+data:
+  sql:
+    enable: true
+    driver: sqlite          # sqlite | mysql (the example links sqlite only)
+    dsn: "file::memory:?cache=shared"
+  redis:
+    enable: false           # set true with a reachable redis
+    addr: 127.0.0.1:6379
+  kafka:
+    enable: false
+    brokers: ["127.0.0.1:9092"]
+    topic: example-orders
+  mongo:
+    enable: false
+    uri: mongodb://127.0.0.1:27017
+    database: example
+    collection: orders
