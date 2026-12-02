@@ -89,12 +89,10 @@ type Config struct {
 	} `yaml:"data"`
 }
 
-// Load reads and validates the file. The environment override exists so the
-// end-to-end test can point both binaries at a generated config.
+// Load reads and validates the file. The path is the only input: anything that
+// needs a different configuration passes -config, so there is no environment
+// override that could change what production reads.
 func Load(path string) (*Config, error) {
-	if p := os.Getenv("BS_OTEL_CONFIG"); p != "" {
-		path = p
-	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read config %s: %w", path, err)

@@ -157,13 +157,12 @@ func TestPairedExample(t *testing.T) {
 	root := exampleRoot(t)
 
 	// Point both binaries at a config that writes telemetry to stdout, which is
-	// what this test parses. The shipped config.yaml uses stdout as well; the
-	// override keeps the test independent of that file.
+	// what this test parses. The shipped config.yaml uses stdout as well; a
+	// generated file passed with -config keeps the test independent of it.
 	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(cfgPath, []byte(testConfig), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-	t.Setenv("BS_OTEL_CONFIG", cfgPath)
 
 	server := start(t, root, "./server", "-http", "127.0.0.1:0", "-grpc", "127.0.0.1:0", "-config", cfgPath)
 	httpAddr := server.waitForLine(t, regexp.MustCompile(`http_addr=(\S+)`), 90*time.Second)

@@ -24,8 +24,9 @@ go test -tags e2e ./e2e/   # asserts the traces and logs connect
 ```
 
 `server` prints the two addresses it bound to, and `client` takes them as flags.
-Both read `config.yaml` from this directory unless `BS_OTEL_CONFIG` points
-elsewhere.
+Both read `config.yaml` from this directory, and both take `-config` to point at
+a different file. Nothing comes from the environment: the file is the only
+input, so what the binaries do is always visible in a file you can read.
 
 ## Layout
 
@@ -112,9 +113,9 @@ spanning client and server.
 What the example deliberately does **not** do:
 
 - it does not start from `bsotel.Config{}`; `Init` starts from `DefaultConfig()`
-- it does not read `OTEL_EXPORTER_OTLP_*`; the library takes explicit addresses.
-  `BS_OTEL_ENDPOINT` exists only so a conformance check can point the binaries
-  at its listener
+- it reads no environment variable at all, `OTEL_EXPORTER_OTLP_*` included.
+  Exporter endpoints live in `config.yaml`; a conformance check or an e2e test
+  points the binaries at its own file with `-config` instead
 - it does not hard-code which request headers reach the logs: `log.baggage_members`
   in `config.yaml` decides, and the list is empty-safe
 - it does not rename metrics for conformance; the OTel names are used because this

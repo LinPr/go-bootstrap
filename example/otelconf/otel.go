@@ -2,7 +2,6 @@ package otelconf
 
 import (
 	"log/slog"
-	"os"
 
 	bsotel "github.com/LinPr/go-bootstrap/otel"
 	"github.com/LinPr/go-bootstrap/otel/handler/slogbaggage"
@@ -53,16 +52,10 @@ func (c *Config) ToOtel() *bsotel.Config {
 		Compress:   o.Log.Rotate.Compress,
 	}
 
-	// The conformance harness points all three signals at its OTLP listener.
-	// This is the only environment variable either binary reads for exporters.
-	// A real service would let the file win; the example needs one switch that
-	// does not require rewriting config.yaml between runs.
-	if endpoint := os.Getenv("BS_OTEL_ENDPOINT"); endpoint != "" {
-		cfg.Trace.Exporter, cfg.Trace.RemoteAddr = bsotel.ExporterTypeGRPC, endpoint
-		cfg.Metric.Exporter, cfg.Metric.RemoteAddr = bsotel.ExporterTypeGRPC, endpoint
-		cfg.Log.Exporter, cfg.Log.RemoteAddr = bsotel.ExporterTypeGRPC, endpoint
-	}
-
+	// Every value above, exporter endpoints included, comes from the config
+	// file. A tool that needs a different endpoint (a conformance checker, an
+	// e2e test) is pointed at its own file with -config, so production never
+	// inherits a second, silent configuration channel.
 	return cfg
 }
 
