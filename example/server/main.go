@@ -7,8 +7,8 @@
 //	cd example && go run ./server
 //
 // The listen addresses are printed on stdout; the client in ../client takes them
-// as flags. Both read config.yaml through otelconf unless BS_OTEL_CONFIG points
-// at another file.
+// as flags. Both read their observability settings from the file named by
+// -config (config.yaml by default).
 package main
 
 import (

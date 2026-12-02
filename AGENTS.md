@@ -73,6 +73,11 @@ Rules for agents:
 - `otel/config.go`'s `Rotate` struct carries **no** `json`/`yaml` tags on either
   branch. The library never serializes config — callers wrap it themselves — so
   tags would invent vocabulary the repo does not own. Do not add them.
+- `example` reads **no environment variable**. Exporter endpoints and every other
+  setting come from the file named by `-config`; the e2e test writes a throwaway
+  file and passes `-config` too. Do not reintroduce an `os.Getenv` override — a
+  second config channel that production inherits silently is exactly what the
+  skill's hard rule 9 forbids.
 - A few call sites must stay different from `main` because a pinned dependency
   or the Go version forbids `main`'s form. See
   [Version-forced differences from `main`](#version-forced-differences-from-main):

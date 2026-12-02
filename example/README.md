@@ -13,8 +13,9 @@ go test -tags e2e ./e2e/   # asserts the traces and logs connect
 ```
 
 `server` prints the two addresses it bound to, and `client` takes them as flags.
-Both read `config.yaml` from this directory unless `BS_OTEL_CONFIG` points
-elsewhere.
+Both read `config.yaml` from this directory, and both take `-config` to point at
+a different file. Nothing comes from the environment: the file is the only
+input, so what the binaries do is always visible in a file you can read.
 
 ## Layout
 
@@ -102,9 +103,9 @@ spanning client and server.
 What the example deliberately does **not** do:
 
 - it does not start from `bsotel.Config{}`; `Init` starts from `DefaultConfig()`
-- it does not read `OTEL_EXPORTER_OTLP_*`; the library takes explicit addresses.
-  `BS_OTEL_ENDPOINT` exists only so `scripts/weaver_check.sh` can point the
-  binaries at its listener
+- it reads no environment variable at all, `OTEL_EXPORTER_OTLP_*` included.
+  Exporter endpoints live in `config.yaml`; the conformance check below points
+  the binaries at its own file with `-config` instead
 - it does not hard-code which request headers reach the logs: `log.baggage_members`
   in `config.yaml` decides, and the list is empty-safe
 - it does not rename metrics for conformance; the OTel names are used because this
@@ -128,10 +129,22 @@ It is guarded by the `e2e` build tag, so `go test ./...` stays fast.
 
 ## Running the conformance check
 
+The harness listens for OTLP on `127.0.0.1:14317`, so the binaries need a config
+that sends all three signals there. Generate one from `config.yaml` and pass it
+with `-config`; no environment variable is involved. `sed` is safe here only
+because all three signals already carry an `exporter:` key in this file — for a
+config where the key may still be a comment, append the block instead (see the
+skill's `references/conformance.md`).
+
 ```bash
+cfg=$(mktemp /tmp/otel-weaver-XXXX.yaml)
+sed -e 's/^\( *\)exporter: *stdout.*/\1exporter: grpc/' \
+    -e 's/^\( *\)exporter: grpc$/\1exporter: grpc\n\1remote_addr: 127.0.0.1:14317/' \
+    config.yaml > "$cfg"
+
 PATH="$HOME/.local/bin:$PATH" \
   bash ../.plugins/go-bootstrap/skills/otel/scripts/weaver_check.sh \
-  -c 'go run ./server' -d 20 -o /tmp/otel-report
+  -c "go run ./server -config $cfg" -d 20 -o /tmp/otel-report
 ```
 
 Exit code `2` means weaver found violations and the report exists — the normal
