@@ -17,9 +17,10 @@ The integration has three parts, all mandatory:
 2. **Conform** (Phase 8) — measure the telemetry against the semantic conventions and
    hand over a written report. It will usually have findings; the point is to tell the
    user what to fix next, not to claim the work is clean.
-3. **Review** (Phase 9) — name what the existing code should change next in a table
-   printed in the conversation, and let the user decide; do not refactor it inside
-   this change.
+3. **Review** (Phases 2 and 9) — Phase 2 asks the structural questions the Phase 0
+   counters already answer, so the user decides them in the same sitting as the
+   scope; Phase 9 adds only what the work itself revealed, plus the deferred items
+   carried forward. Never a refactor inside this change unless Phase 2 approved it.
 
 The skill is run repeatedly on the same service — logs first, traces later, metrics
 after that. **Every run plans and writes only the delta** (Phase 0).
@@ -229,6 +230,11 @@ paragraph is the wrong shape for facts that have rows and columns. Four rules:
   commands, config keys and telemetry attribute names verbatim — translating
   `service.name` or `signal_trace` makes them unsearchable. Write the two artifacts in
   the same language, so the file and the conversation read as one report.
+  **This includes the machine-generated half of the report**: pass the language to the
+  generator (`weaver_check.sh -l zh`, or `conformance_report.py -l zh` when running the
+  pieces by hand), because a Chinese transcript next to an English findings section is
+  the same inconsistency in a place the user cannot edit. Weaver's own finding messages
+  stay English either way — they have to match `weaver.log`.
 - **Lead with the verdict.** One line answering "did it work" before any detail, and
   never open with process ("I ran `detect.sh`, then…").
 - **Facts in tables, judgment in prose.** Anything enumerable — signals, modules, files,
@@ -244,12 +250,12 @@ What each phase prints:
 | −1 | `installed=… marketplace=…`, then one line: current, stale, or unverified |
 | 0 | the detection table, then the delta table with real values filled in |
 | 1 | one row per module: `otel@<pseudo-version>`, and the `go` directive before → after |
-| 2 | the 变更 table, the result paragraph, the 风险 table (below) |
+| 2 | the 变更 table, the result paragraph, the 风险 table, and the structure decisions |
 | 3 | the config keys table: key, old value, new value |
 | 4–6 | one gate line per signal, in the form below |
 | 7 | a table of command → result, one row per command that ran |
 | 8 | findings grouped by severity with their counts, and the report path |
-| 9 | the numbered decision table, twice: blank while asking, filled after |
+| 9 | only what Phase 2 could not see, plus the deferred items — blocks, twice: blank while asking, filled after |
 | hand-off | the grouped list under "Final hand-off" |
 
 A gate prints as one line, because someone scanning the conversation for trouble must
@@ -268,8 +274,9 @@ Report what the tool printed, not what you expected it to print. If `detect.sh` 
 A table is the right shape only while its cells are short. In a narrow terminal a wide
 table is worse than no table: the cells are clipped mid-word and the reader gets
 `Observationle` / `Proposed ch` and has to guess which column they are looking at. So
-keep cells to a phrase, and when a column needs a sentence — Phase 9's "Proposed
-change" is the usual offender — print one block per item instead of a row:
+keep cells to a phrase, and when a column needs a sentence — the structure suggestions
+in Phase 2 and Phase 9 are the usual offenders — print one block per item instead of a
+row:
 
 ```
 1. **9 个 *http.Client 各自构造**
@@ -302,7 +309,7 @@ It prints `key=value` lines:
 | `signal_log` / `signal_trace` / `signal_metric` | the delta (below); the counts in parentheses are the evidence |
 | `observability_config`, `obs_<signal>_enable` | the existing config block and each signal's flag (`unset` = no key) |
 | `otel_providers_calls` | `NewOtelProviders` call sites — more than one per process is a defect |
-| `http_clients_constructed`, `with_context_calls`, `slog_set_default_calls`, `metrics_handler_sites` | Phase 9 review only |
+| `http_clients_constructed`, `with_context_calls`, `slog_set_default_calls`, `metrics_handler_sites` | Phase 2 structure candidates (below) |
 
 Also open `go.mod`, the `main` package and the existing config loader.
 
@@ -447,6 +454,53 @@ recommendation goes in that option's description.
 Count the log call sites to convert when the service is not on `slog.XxxContext`; it
 is usually the largest part of the diff.
 
+### Structure, asked now rather than at the end
+
+Phase 0 already counted the shapes that make instrumentation awkward. Those counts are
+cheap to read **before** the plan is written and expensive to report afterwards: a user
+who approves a plan and then, six gates later, is handed "nine `http.Client` values
+could be one factory" has to re-decide the scope of work they thought was settled. Ask
+now, put the answers in the plan, and implement them inside this change — they are part
+of the approved work, not a follow-up.
+
+**Scope: the shape of the otel integration, and nothing else.** A candidate qualifies
+only if leaving it alone makes the instrumentation worse — more copies of the same
+wiring, a `ctx` that cannot reach a span, telemetry that a later change will silently
+drop. Functional refactors, performance work, error-handling cleanups and things a
+linter would catch are **not** candidates here: this change instruments a service, it
+does not improve it (hard rule 8).
+
+The four `detect.sh` counters map to one candidate each; ask about the ones above 1:
+
+| Counter | Candidate |
+| --- | --- |
+| `http_clients_constructed` | N clients built the same way → one shared constructor that installs the otel `Transport` |
+| `with_context_calls` | `WithContext(ctx)` repeated at each call site → a scoped helper carrying the `ctx` |
+| `slog_set_default_calls` | More than one process-wide logger → one `SetDefault`, so the bridge survives the baggage handler |
+| `metrics_handler_sites` | More than one `/metrics` registration → one handler, no double registration |
+
+The counters are hints, not verdicts: a count of 2 may be deliberate. Form the
+candidate and let the user decide; do not present a counter as a defect.
+
+Print them in the **same message as the scope questions**, as blocks in the form under
+"When a table will not fit" — the user is making one set of decisions, not two:
+
+```
+1. **相互独立的 9 个 *http.Client**
+   暴露原因：接入 trace 时，9 处各改一遍 Transport
+   建议：抽 client.NewHTTPClient(timeout)，统一挂载 otel Transport
+   代价：~9 个文件
+   决策：____
+```
+
+Ask `现在做` / `后续跟进` / `不做，因为…` per item, and carry every answer into the
+plan — `现在做` becomes a row of the 变更 table and the files it touches, so the
+estimate is honest. Anything the user defers is still open, and Phase 9 has to list it.
+
+A structure candidate **not** in the four counters can appear here too, if Phase 0 read
+the code and saw one — but it must pass the scope test above. Say what it costs. Do not
+batch it into Phase 9 as a surprise.
+
 ### Baggage is code, not configuration
 
 The set of baggage keys written onto log records is **fixed per service**: it is decided
@@ -498,6 +552,9 @@ the user will see in the collector afterwards.
 The file states:
 
 - **the delta table** first: signal → `signal_*` state → install / finish / verify-only
+- **the structure decisions**: every candidate from "Structure, asked now", its
+  decision, and — for `现在做` — the files it touches. A deferred one stays listed
+  with its reason, because Phase 9 restates it rather than rediscovering it
 - signals enabled, with the debug and production exporter for each
 - modules to add with exact versions and each one's `source` (`service` /
   `compatible` / fallback pin), and pinned modules reused as-is
@@ -533,7 +590,9 @@ one silently, and never leave the column blank. If `Impact` will not fit in a ph
 some row, use the block form from "When a table will not fit" rather than letting the
 table wrap — the point of the column is that it can be scanned.
 
-Gate: the plan file exists, the summary and risks were printed, and the user approved.
+Gate: the plan file exists, the summary, risks and structure decisions were printed,
+and the user approved. A structure candidate left with no decision blocks the gate —
+`后续跟进` is a decision, silence is not.
 
 ## Phase 3 — Configure and initialize, without a wrapper
 
@@ -600,8 +659,9 @@ library has no field for something, it is a code decision — not a new config k
 service's file. Do not widen the schema with invented switches.
 
 When the integration genuinely needs a value the library does not model, **finish the
-integration first** and raise the extra field as a **Phase 9 suggestion**; the user
-decides whether the codebase takes a new setting. Never add one silently, and never
+integration first** and raise the extra field in Phase 9, saying why it could not be
+known in Phase 2; the user decides whether the codebase takes a new setting. Never add
+one silently, and never
 route a fixed per-service behaviour through configuration just because it happens to be
 a list — see "Baggage is code, not configuration" under Questions.
 
@@ -752,9 +812,11 @@ saying "build and tests pass" leaves the reader unsure what actually ran.
 ## Phase 8 — Conformance check with weaver
 
 Follow `references/conformance.md`: install (musl `.tar.xz`), run
-`scripts/weaver_check.sh` against a throwaway config, read the exit code, write the
-report from `templates/otel_conformance_report.md.tmpl`. If weaver cannot run, report
-it as not run with the reason. **Never write a conformance result you did not measure.**
+`scripts/weaver_check.sh -l <en|zh>` against a throwaway config, read the exit code, write
+the report from `templates/otel_conformance_report.md.tmpl`. Pass the language the user
+held the conversation in, so the generated half of the report matches the half you write
+by hand. If weaver cannot run, report it as not run with the reason. **Never write a
+conformance result you did not measure.**
 
 Gate: `<docs>/otel-conformance-report.md` exists under its fixed name, says honestly
 whether weaver ran, and the user has read the finding groups. Then run the cleanup
@@ -775,14 +837,32 @@ the reason takes the place of the counts.
 
 ## Phase 9 — Review what the code should change next
 
-Note where the existing structure made instrumentation awkward, as **suggestions the
-user decides on** — never as a refactor in this change (hard rule 8). At minimum:
+Structural suggestions belong in Phase 2 ("Structure, asked now rather than at the
+end"), where the user decides them alongside the scope, and where the accepted ones
+were implemented as part of this change. This phase is **not** a second pass over the
+same question. It carries exactly two things:
 
-- many `http.Client` values built the same way → one shared client factory
-- `WithContext(ctx)` scattered across repository methods while a scoped helper exists
-- package-level `slog.Info` in request paths the migration could not give a `ctx`
-- repeated wiring: two `slog.SetDefault`, two `/metrics` handlers, two
-  `NewOtelProviders`
+1. **What Phase 2 could not see** — a shape that only became visible once the work was
+   done. The usual cases: a `ctx` gap found while instrumenting a call site, a
+   duplicate wiring point discovered during Phase 3, a setting the library does not
+   model (see "Schema"), a log call site that had no `ctx` within reach. These are
+   real surprises, not the counters Phase 0 already printed. If a candidate was in the
+   Phase 0 counters and the user already answered it, **it does not appear here**
+   unless the answer was `后续跟进` — then it reappears as carried-forward, with the
+   decision it already has.
+2. **The deferred list** — every Phase 2 item the user marked `后续跟进`, restated with
+   the same `决策` value, so a later run finds it instead of rediscovering it.
+
+Nothing else. In particular, do not use this phase to reopen a request the user
+declined, and do not add a candidate whose value is "the code would be cleaner" — the
+test is whether the otel integration is worse without it.
+
+**Scope guard.** A suggestion here must be about the telemetry's organisation: where a
+`ctx` comes from, where a `Transport` is installed, where a logger is built, whether one
+construction site should serve several. A finding about business logic, query
+performance, naming, or a utility function is out of scope even when the
+instrumentation work made it obvious — note it is out of scope, or say nothing. Hard
+rule 8 applies until the end.
 
 For each: the current shape, why instrumentation exposed it, the proposed change, its
 cost. Ask: now, follow-up, or not at all.
@@ -805,6 +885,10 @@ the fields are what make two runs comparable. A table is acceptable only when ev
 cell is a short phrase and the whole row fits in about 100 columns; when in doubt use
 the blocks, which never break.
 
+When Phase 9 has nothing new, **say so in one line** and print the carried-forward
+deferred list. An empty phase that says "no new findings" is a result; padding it with
+restatements of settled decisions teaches the user to skim it.
+
 Leave `决策` as `____` while asking. After the answers, print the same list again with
 `决策` filled — `现在做` / `后续跟进` / `不做，因为…` — so the last thing in the
 conversation is the agreed list. The report carries the same items and the same
@@ -812,7 +896,8 @@ conversation is the agreed list. The report carries the same items and the same
 version.
 
 Gate: every numbered item carries a decision — `now`, `follow-up`, or `no` with the
-reason — and the filled list was printed in the conversation.
+reason — no item duplicates a settled Phase 2 decision, and the filled list was printed
+in the conversation.
 
 ## Final hand-off
 
@@ -834,7 +919,7 @@ evenly among the rest.
 - the conformance report path and the three or four finding groups that matter most
 - both run artifacts by their fixed names under `<docs>`, and that they are gitignored
   rather than committed — say which directory was used when it is `doc/`, not `docs/`
-- the Phase 9 table with every decision filled
+- the Phase 2 structure decisions and the Phase 9 list, with every decision filled
 
 **Housekeeping**
 

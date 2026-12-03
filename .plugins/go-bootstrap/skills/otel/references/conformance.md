@@ -100,8 +100,12 @@ weaver registry live-check --otlp-grpc-port 14317 --admin-port 14320 \
 # in another terminal, run the service with the OTLP endpoint pointing at 14317
 curl -X POST http://127.0.0.1:14320/stop
 python3 scripts/conformance_report.py ./.otel-report/live_check.json \
-  -o "<docs>/otel-conformance-report.md"
+  -o "<docs>/otel-conformance-report.md" -l zh
 ```
+
+Pass `-l` (or `weaver_check.sh -l`) with the language the user held the conversation
+in — `en` or `zh`. It localizes the generated half of the report; weaver's own finding
+messages stay verbatim, because they have to match `weaver.log`.
 
 ## When weaver cannot run at all
 
@@ -174,7 +178,8 @@ Fill in by hand:
 - the ctx-propagation changes, including any `context.Background()` left on purpose
 - the **production exporter** block and where it lives, and that no env vars were
   added to business code
-- the Phase 9 review table, copied from the conversation with every decision filled
+- the Phase 2 structure decisions and the Phase 9 review table, each copied from the
+  conversation with every decision filled
 - for each finding group: fix now, defer, or accept with a reason
 
 Do not delete findings you disagree with. If the team deliberately uses a name the

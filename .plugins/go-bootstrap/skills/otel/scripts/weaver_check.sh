@@ -17,6 +17,11 @@
 #             never land in the service's docs directory.
 #   -r REG    registry reference (default: upstream semantic conventions)
 #   -p PORT   OTLP gRPC port (default 14317; admin port is PORT+3)
+#   -l LANG   language of the generated report prose: en (default) or zh. Use
+#             the language the user held the conversation in, so the generated
+#             half and the hand-written half of the report read as one document.
+#             Weaver's own finding messages stay in English: they are the
+#             evidence, and they must match weaver.log verbatim.
 #
 # Exit status:
 #   0  the report was produced (findings or not)
@@ -33,17 +38,19 @@ INACTIVITY=30
 OUTDIR="./.otel-report"
 REGISTRY=""
 OTLP_PORT=14317
+LANG_CODE="en"
 # The admin port must not collide with the OTLP port. Keeping it derived means
 # -p alone is enough to move both, and two concurrent runs stay independent.
 ADMIN_PORT=$((OTLP_PORT + 3))
 
-while getopts "c:d:o:r:p:" opt; do
+while getopts "c:d:o:r:p:l:" opt; do
   case "$opt" in
     c) CMD="$OPTARG" ;;
     d) INACTIVITY="$OPTARG" ;;
     o) OUTDIR="$OPTARG" ;;
     r) REGISTRY="$OPTARG" ;;
     p) OTLP_PORT="$OPTARG" ;;
+    l) LANG_CODE="$OPTARG" ;;
     *) echo "error=unknown option -$opt"; exit 1 ;;
   esac
 done
@@ -151,7 +158,8 @@ fi
 
 echo "step=report json=$JSON"
 RECIPE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-python3 "$RECIPE_DIR/conformance_report.py" "$JSON" -o "$OUTDIR/otel-conformance-report.md" \
+python3 "$RECIPE_DIR/conformance_report.py" "$JSON" \
+  -o "$OUTDIR/otel-conformance-report.md" -l "$LANG_CODE" \
   || { echo "error=report generation failed"; exit 1; }
 
 echo "report=$OUTDIR/otel-conformance-report.md"

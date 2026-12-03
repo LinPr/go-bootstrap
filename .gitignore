@@ -23,6 +23,10 @@ profile.cov
 # env file
 .env
 
+# Python bytecode from running the skill's scripts in place
+__pycache__/
+*.pyc
+
 # Editor/IDE
 .idea/
 .vscode/

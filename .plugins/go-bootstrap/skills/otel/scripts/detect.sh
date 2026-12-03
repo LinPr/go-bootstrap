@@ -280,10 +280,12 @@ grep -rqs 'otelmongo' --include='*.go' . && inst="$inst otelmongo"
 grep -rqs 'kotel\|kotelkafka' --include='*.go' . && inst="$inst kotel"
 echo "instrumented=$(echo "$inst" | xargs)"
 
-# --- Review hints for Phase 9 ------------------------------------------------
-# These feed the "what should the code change next" review. They are counts, not
-# verdicts: a count above one usually means a shared constructor is worth asking
-# about, but the integrator decides.
+# --- Structure candidates, Phase 2 and Phase 9 --------------------------------
+# These feed the "what should the code's structure be" review. Phase 2 asks about
+# them before the plan is written, because a user who approved a scope should not
+# be re-deciding it after six gates. Phase 9 asks only what these counts cannot
+# show. They are counts, not verdicts: a count above one usually means a shared
+# constructor is worth asking about, but the integrator decides.
 clients=$(grep -rh --include='*.go' -E '&http\.Client\{' . 2>/dev/null | wc -l | xargs)
 echo "http_clients_constructed=$clients"
 
