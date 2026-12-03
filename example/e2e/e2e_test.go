@@ -17,6 +17,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -215,6 +216,50 @@ func TestSQLRepository(t *testing.T) {
 	// A non-OK response makes every client call return an error, which makes the
 	// process exit non-zero; waitExit reports it together with the output.
 	client.waitExit(t, 30*time.Second)
+
+	assertChildSpanFrom(t, server, gormTracingScope)
+}
+
+// gormTracingScope is the instrumentation scope of gorm's own OpenTelemetry
+// plugin (gorm.io/plugin/opentelemetry/tracing).
+const gormTracingScope = "gorm.io/plugin/opentelemetry"
+
+// assertChildSpanFrom waits for a span from the given instrumentation scope that
+// has a parent. The startup migration and seed also emit gorm spans, but as
+// roots; only a query issued with the request ctx (db.WithContext(ctx)) is
+// parented, so this is what proves the plugin joins the request's trace.
+func assertChildSpanFrom(t *testing.T, p *proc, scope string) {
+	t.Helper()
+	zero := strings.Repeat("0", 16)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		roots := 0
+		scanner := bufio.NewScanner(strings.NewReader(p.out.String()))
+		scanner.Buffer(make([]byte, 0, 1<<20), 1<<22)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if !strings.Contains(line, scope) {
+				continue
+			}
+			var span struct {
+				Name                 string
+				Parent               struct{ SpanID string }
+				InstrumentationScope struct{ Name string }
+			}
+			if json.Unmarshal([]byte(line), &span) != nil || span.InstrumentationScope.Name != scope {
+				continue
+			}
+			if span.Parent.SpanID != "" && span.Parent.SpanID != zero {
+				return
+			}
+			roots++
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s span with a parent (%d root spans from it): the query did not carry the request ctx\n%s",
+				scope, roots, truncate(p.out.String()))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // sqlDataConfig enables the sqlite store, matching config.yaml's data section.

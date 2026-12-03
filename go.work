@@ -9,3 +9,11 @@ use (
 	./task
 	./test
 )
+
+// gorm.io/plugin/opentelemetry v0.1.14 (example) reaches gorm.io/driver/clickhouse
+// v0.6.1, which requires github.com/ugorji/go v1.1.4. That release still contains
+// the codec package that gin imports from the separate github.com/ugorji/go/codec
+// module, so building the workspace fails with an ambiguous import. v1.2.x no
+// longer contains codec/. Workspace-only: a service on gin fixes it with
+// `go get github.com/ugorji/go@v1.2.14` in its own go.mod.
+replace github.com/ugorji/go => github.com/ugorji/go v1.2.14

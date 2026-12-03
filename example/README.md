@@ -11,7 +11,7 @@ than `main` so the module builds on Go 1.23:
 | `google.golang.org/grpc` | v1.85.0 | v1.75.0 |
 | `redis/go-redis/v9` | v9.23.0 | v9.18.0 |
 | `twmb/franz-go` / `kotel` | v1.22.3 / v1.7.1 | v1.18.1 / v1.6.0 |
-| `otelgorm` / `gorm` | v0.4.0 / v1.31.2 | v0.3.2 / v1.25.12 |
+| `gorm.io/plugin/opentelemetry` / `gorm` | v0.1.16 / v1.31.2 | v0.1.14 / v1.25.12 |
 
 The code is the same on both branches; only the pins differ. `main` is the
 source of truth for behaviour.
@@ -69,7 +69,7 @@ what they must do is pass the request context:
 
 | Store | Instrumentation | Where it hooks |
 | --- | --- | --- |
-| SQL (gorm) | `otelgorm.NewPlugin` on the `*gorm.DB` | callback chain: every query and transaction |
+| SQL (gorm) | `tracing.NewPlugin` (`gorm.io/plugin/opentelemetry`, gorm's own) on the `*gorm.DB` | callback chain: every query and transaction |
 | Redis | `redisotel.InstrumentTracing` / `InstrumentMetrics` | hooks on the existing client |
 | Kafka | `kotel` hook set via `kgo.WithHooks` | produce and fetch |
 | MongoDB | `otelmongo.NewMonitor()` in `ClientOptions` | command monitor |
@@ -90,7 +90,7 @@ With all four enabled, one `GetOrder` call shows the full picture in one trace:
 
 ```
 gRPC server span
-  ├─ gorm.Query          (otelgorm, reading the order)
+  ├─ select orders       (gorm tracing plugin, reading the order)
   ├─ incr                (redisotel, cache bump)
   ├─ <topic> publish     (kotel, event)
   └─ orders.insert       (otelmongo, document write)
