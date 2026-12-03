@@ -122,7 +122,8 @@ transport needs per-service wiring for it:
 
 That is why the client can set `x-request-id` as request baggage and the server
 logs it on either path: the header becomes baggage in the server's context, and
-`slogbaggage` copies the configured members onto every record.
+`slogbaggage` copies `otelconf.LogBaggageMembers` onto every record — as record
+attributes, not resource attributes, since the value changes per request.
 
 What the example deliberately does **not** do:
 
@@ -130,8 +131,12 @@ What the example deliberately does **not** do:
 - it reads no environment variable at all, `OTEL_EXPORTER_OTLP_*` included.
   Exporter endpoints live in `config.yaml`; a conformance check or an e2e test
   points the binaries at its own file with `-config` instead
-- it does not hard-code which request headers reach the logs: `log.baggage_members`
-  in `config.yaml` decides, and the list is empty-safe
+- it does not read which request headers reach the logs from configuration: the set
+  is a literal in `otelconf.LogBaggageMembers`, because it is fixed for the service
+  and must not drift between staging and production. Those members land on each log
+  **record**, not on the resource — they vary per request, and a resource attribute
+  that changes per request would make every export batch its own entity in backends
+  that index resources
 - it does not rename metrics for conformance; the OTel names are used because this
   is a new service. A service with dashboards keeps its Prometheus names
 

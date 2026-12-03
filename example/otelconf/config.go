@@ -46,10 +46,7 @@ type Config struct {
 			Headers             map[string]string `yaml:"headers"`
 			Pretty              bool              `yaml:"pretty"`
 			AttributeCountLimit int               `yaml:"attribute_count_limit"`
-			// BaggageMembers are copied onto every log record. They are the
-			// request headers this service's gateway sets; empty means none.
-			BaggageMembers []string `yaml:"baggage_members"`
-			Rotate         struct {
+			Rotate              struct {
 				Filename   string `yaml:"filename"`
 				MaxMB      int    `yaml:"max_mb"`
 				MaxDay     int    `yaml:"max_day"`

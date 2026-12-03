@@ -295,8 +295,6 @@ observability:
     exporter: stdout
     level: debug
     pretty: false
-    baggage_members:
-      - x-request-id
 `
 
 // traceIDs returns the non-zero trace ids in the captured output, and the log
