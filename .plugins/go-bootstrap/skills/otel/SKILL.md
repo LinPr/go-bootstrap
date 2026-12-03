@@ -35,9 +35,13 @@ resolution snippet, the ignore rule and the cleanup list.
 
 Before anything else, check whether the skill you are reading is stale. A plugin
 install is a **copy** under `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/`,
-pinned at a git commit; the copy you are executing was snapshotted when it was
-installed and never updates itself. An old copy is not a partial version of this one —
-it is a different set of rules. A copy taken three commits ago can still tell you to
+pinned at a version; the copy you are executing was snapshotted when it was
+installed and never updates itself. That version is whatever `plugin.json` says — this
+plugin sets no `version`, so it is the git sha the marketplace was at, and the snippet
+below compares against the sha. If the manifest ever gains a `version`, compare that
+string instead; see "Versioning" at the end. An old copy is not a partial version of
+this one — it is a different set of rules. A copy taken three commits ago can still
+tell you to
 write the plan to the repository root, or carry no artifact section at all, and you
 will follow it faithfully because it looks like the skill.
 
@@ -69,28 +73,25 @@ is still the best text available, but the hand-off must say the version was not
 verified. Never pass `-y` to `update` to get past a prompt: a prompt means the
 marketplace is asking you to accept something new, and that is a decision for the user.
 
-### Delete the old version directories
+### Do not delete old version directories by hand
 
-`update` installs the new sha **next to** the old one rather than replacing it, so the
-stale copy stays on disk and a later session can load it again. Remove the ones that
-are neither current nor in use — print first, delete second:
+An earlier version of this section told the agent to sweep
+`~/.claude/plugins/cache/go-bootstrap/go-bootstrap/*/` and remove the stale ones. **That
+was wrong, and it is worth understanding why**, because the same reasoning applies to
+any cache that has an owner:
 
-```bash
-CURRENT=$(git -C ~/.claude/plugins/marketplaces/go-bootstrap rev-parse --short=12 HEAD)
-for d in ~/.claude/plugins/cache/go-bootstrap/go-bootstrap/*/; do
-  [ "$(basename "$d")" = "$CURRENT" ] && continue
-  if [ -d "$d/.in_use" ]; then echo "keep (in use by a live session): $d"; continue; fi
-  echo "stale: $d"
-done
-```
+- **Claude Code already does it.** On update it writes `.orphaned_at` into the previous
+  version directory and sweeps it 14 days later, so a session that already loaded the
+  old text keeps working. A hand-rolled `rm -rf` skips that grace period.
+- **`.in_use` marks a version a live session still has loaded** — possibly this one.
+  Deleting it removes the skill file from under a running process.
+- **`git rev-parse --short=12` is only the convention for a sha-derived version.** Once
+  `plugin.json` sets `version`, the directory is named after that string instead, and
+  a sha comparison prints every existing version as stale.
 
-Then delete exactly the paths printed as `stale`. Two rules, both load-bearing:
-
-- **A `.in_use` directory belongs to a session that still has that version loaded** —
-  possibly this one. Deleting it takes the skill file out from under a running
-  process. Skip it; the next session's sweep reaps it.
-- **Never `rm -rf` the plugin directory itself**, only version directories inside it.
-  Other plugins' caches are off limits entirely: this cleanup is for `go-bootstrap`.
+So: run the two update commands, report whether the installed version moved, and leave
+the cache alone. `claude plugin prune` exists for removing auto-installed
+dependencies, not version directories, and does not need to be involved.
 
 ## Hard rules
 
@@ -696,3 +697,35 @@ reason — and the filled table was printed in the conversation.
 | `templates/otel_conformance_report.md.tmpl` | Phase 8 |
 | `scripts/detect.sh` · `pick_version.sh` · `verify_trace.py` · `weaver_check.sh` · `conformance_report.py` | Phase 0 · 1 · 4–6 · 8 · 8 |
 | `example/server` + `example/client` + `example/e2e` | the reference end state, with an e2e test asserting the traces connect |
+
+## Versioning — why `plugin.json` carries no `version`
+
+This is deliberate, not an oversight; `claude plugin validate` warns about it and the
+warning is expected. What a `version` field does is **pin**, not label:
+
+> a manifest that pins `"version": "1.0.0"` keeps every user on the cached copy until
+> its author changes the string, however many commits they push
+
+Claude Code computes a version to decide whether to update: manifest `version`, then
+the marketplace entry's `version`, then a value derived from the source. With neither
+set and a `github` source, the derived version is the commit sha (12 chars), so **every
+push reaches an install on `claude plugin update`**. Set `"version": "1.0.0"` and the
+same command answers `already at the latest version (1.0.0)` until someone edits the
+string — which for a skill corrected by small documentation commits means shipping the
+old rules indefinitely.
+
+So this plugin keeps sha tracking. Adopt semver when releases become meaningful
+(`claude plugin tag` creates `{name}--v{version}` tags and checks that the manifest and
+the marketplace entry agree), and when you do:
+
+- **Set it in `plugin.json`, not only in `marketplace.json`** — the manifest wins.
+- **Rewrite the Phase −1 comparison.** The cache directory and `claude plugin list`
+  report the manifest string, so `installed=1.0.0` against a marketplace sha is a
+  permanent false mismatch. Compare `installed.version` with the `version` in the
+  marketplace clone's `plugin.json`, and bump it in the same commit as any skill edit
+  or the check cannot see the change.
+- **Expect the old versions not to disappear.** Claude Code writes `.orphaned_at` into
+  the previous directory and sweeps it 14 days later; nothing in this skill should
+  delete them sooner (see "Do not delete old version directories by hand").
+- **`--strict` in CI** turns the missing-version warning into a failure, so validate
+  without it, or add the field first.
