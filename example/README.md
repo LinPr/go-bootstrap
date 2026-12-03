@@ -59,7 +59,7 @@ what they must do is pass the request context:
 
 | Store | Instrumentation | Where it hooks | Recipe |
 | --- | --- | --- | --- |
-| SQL (gorm) | `otelgorm.NewPlugin` on the `*gorm.DB` | callback chain: every query and transaction | `recipes/gorm.md` |
+| SQL (gorm) | `tracing.NewPlugin` (`gorm.io/plugin/opentelemetry`, gorm's own) on the `*gorm.DB` | callback chain: every query and transaction | `recipes/gorm.md` |
 | Redis | `redisotel.InstrumentTracing` / `InstrumentMetrics` | hooks on the existing client | `recipes/redis.md` |
 | Kafka | `kotel` hook set via `kgo.WithHooks` | produce and fetch | `recipes/kafka-franz-go.md` |
 | MongoDB | `otelmongo.NewMonitor()` in `ClientOptions` | command monitor | `recipes/mongo.md` |
@@ -80,7 +80,7 @@ With all four enabled, one `GetOrder` call shows the full picture in one trace:
 
 ```
 gRPC server span
-  ├─ gorm.Query          (otelgorm, reading the order)
+  ├─ select orders       (gorm tracing plugin, reading the order)
   ├─ incr                (redisotel, cache bump)
   ├─ <topic> publish     (kotel, event)
   └─ orders.insert       (otelmongo, document write)

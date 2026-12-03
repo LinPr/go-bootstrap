@@ -8,15 +8,17 @@ import (
 	"time"
 
 	"github.com/LinPr/go-bootstrap/example/server/internal/order"
-	"github.com/uptrace/opentelemetry-go-extra/otelgorm"
+	"go.opentelemetry.io/otel/attribute"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"gorm.io/plugin/opentelemetry/tracing"
 )
 
-// SQLStore is a gorm-backed repository, instrumented with otelgorm.
+// SQLStore is a gorm-backed repository, instrumented with gorm's own
+// OpenTelemetry plugin (gorm.io/plugin/opentelemetry/tracing).
 //
-// otelgorm is a gorm plugin: it hooks the callback chain, so every query,
-// transaction and migration becomes a span without touching the call sites.
+// The plugin hooks the callback chain, so every query, transaction and
+// migration becomes a span without touching the call sites.
 //
 // The driver is supplied by the caller, not chosen here: which database a
 // service uses is its own decision, and importing every driver into a shared
@@ -41,13 +43,19 @@ func OpenSQL(ctx context.Context, dialector gorm.Dialector, dbName string) (*SQL
 
 	// One plugin per handle. A second gorm.Open elsewhere is a separate handle
 	// and stays uninstrumented.
-	if err := db.Use(otelgorm.NewPlugin(
-		otelgorm.WithDBName(dbName),
+	if err := db.Use(tracing.NewPlugin(
+		// The plugin has no database-name option; the stable DB conventions
+		// carry it as db.namespace.
+		tracing.WithAttributes(attribute.String("db.namespace", dbName)),
 		// Bound parameters are user data. Keep them out of spans unless a
 		// reviewer has approved capturing them.
-		otelgorm.WithoutQueryVariables(),
+		tracing.WithoutQueryVariables(),
+		// The plugin's pool metrics are named go.sql.connections_*, not the
+		// db.client.connection.* the conventions define. Off unless the service
+		// asked for them.
+		tracing.WithoutMetrics(),
 	)); err != nil {
-		return nil, fmt.Errorf("data: install otelgorm: %w", err)
+		return nil, fmt.Errorf("data: install gorm tracing: %w", err)
 	}
 
 	if err := db.WithContext(ctx).AutoMigrate(&order.Order{}); err != nil {
