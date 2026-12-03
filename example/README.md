@@ -100,6 +100,20 @@ client:  client.http
 The direct gRPC call and the streaming call each produce their own trace, also
 spanning client and server.
 
+Both directions propagate with the library's global propagator, and neither
+transport needs per-service wiring for it:
+
+- HTTP: `http.NewHttpServerOtelHandler` wraps the handler with
+  `otelhttp.NewHandler`, which extracts the incoming `traceparent` and
+  `baggage` headers using the global propagator. `bshttp`'s client transport
+  injects them.
+- gRPC: `grpc.NewServerOtelHandler` and the client interceptor from `bsgrpc` do
+  the same through `otelgrpc`.
+
+That is why the client can set `x-request-id` as request baggage and the server
+logs it on either path: the header becomes baggage in the server's context, and
+`slogbaggage` copies the configured members onto every record.
+
 What the example deliberately does **not** do:
 
 - it does not start from `bsotel.Config{}`; `Init` starts from `DefaultConfig()`
@@ -124,6 +138,13 @@ streaming call, and then asserts on the captured output:
 | a log record carries a non-zero trace id, in each process | `slog.InfoContext` missing, or the call site used a background context |
 | client and server share a trace id | traceparent not crossing the wire |
 | a log record carries `x-request-id` | baggage promotion or the `slogbaggage` wrapper missing |
+
+The suite runs the server twice: once on the in-memory repository, and once with
+`data.sql` enabled. The second case exists because the shipped `config.yaml`
+turns sqlite on, and a store that opens successfully but answers the first
+request with `record not found` passes every assertion above while still being
+broken for the reader who copies `config.yaml`. `OpenSQL` seeds the rows the
+README's `curl` reads, so opening the store is enough to serve.
 
 It is guarded by the `e2e` build tag, so `go test ./...` stays fast.
 

@@ -2,7 +2,6 @@ package order
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -68,10 +67,4 @@ func (m *Metrics) RecordRequest(ctx context.Context, transport, outcome string, 
 func StartSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
 	return otel.Tracer("go-bootstrap-example/order").Start(ctx, name,
 		trace.WithAttributes(attrs...))
-}
-
-// LogWithSpan is the shape every request-path log line should take: a Context
-// variant and a trace-linked context, so the record carries trace_id.
-func LogWithSpan(ctx context.Context, msg string, args ...any) {
-	slog.InfoContext(ctx, msg, args...)
 }
