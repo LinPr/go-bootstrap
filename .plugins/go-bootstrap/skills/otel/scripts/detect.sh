@@ -121,6 +121,109 @@ echo "logger=$(echo "$logger" | xargs)"
 mains=$(grep -rls '^package main' --include='*.go' . 2>/dev/null | grep -v '_test.go' | head -n 5 | tr '\n' ' ')
 echo "entrypoints=$(echo "$mains" | xargs)"
 
+# --- Observability config state ---------------------------------------------
+# Read before the signal verdicts: a signal's enable flag is the user's stated
+# intent, and the metric verdict needs it. Only the observability block is read;
+# an `enable:` anywhere else (a data store, a feature flag) is not this signal's.
+obs_cfg=$(grep -rlsE '^\[observability(\.|\])|^observability:' \
+  --include='*.toml' --include='*.yaml' --include='*.yml' . 2>/dev/null | head -n 3 | tr '\n' ' ')
+obs_types=$(grep -rlsE 'yaml:"observability"|toml:"observability"|mapstructure:"observability"|json:"observability"' \
+  --include='*.go' --exclude='*_test.go' . 2>/dev/null | head -n 3 | tr '\n' ' ')
+echo "observability_config=$(echo "$obs_cfg $obs_types" | xargs)"
+
+obs_enable() { # obs_enable <signal> <file> — prints true|false or nothing
+  case "$2" in
+    *.toml)
+      awk -v want="[observability.$1]" '
+        /^[[:space:]]*\[/ { sec=$0; gsub(/[[:space:]]/, "", sec) }
+        sec == want && /^[[:space:]]*enable[[:space:]]*=/ {
+          sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]*#.*/, ""); gsub(/"/, ""); print; exit }' "$2" ;;
+    *)
+      # YAML: the enable key directly under observability.<signal>, by indentation.
+      awk -v sig="$1" '
+        function ind(s) { match(s, /[^ ]/); return RSTART - 1 }
+        /^[[:space:]]*(#|$)/ { next }
+        /^observability:/ { inobs = 1; next }
+        inobs && ind($0) == 0 { inobs = 0 }
+        !inobs { next }
+        insig && ind($0) <= sigind { insig = 0 }
+        $0 ~ "^[[:space:]]+" sig ":[[:space:]]*$" { insig = 1; sigind = ind($0); next }
+        insig && $1 == "enable:" { v = $2; sub(/#.*/, "", v); print v; exit }' "$2" ;;
+  esac
+}
+for sig in log trace metric; do
+  v=""
+  for f in $obs_cfg; do
+    v=$(obs_enable "$sig" "$f")
+    [ -n "$v" ] && break
+  done
+  eval "obs_${sig}_enable=\${v:-unset}"
+  echo "obs_${sig}_enable=${v:-unset}"
+done
+
+# --- Per-signal state (idempotency) ------------------------------------------
+# The integration often lands in stages, and each run must plan only the delta.
+# Values: absent | partial | present, with the counts behind the verdict, so the
+# integrator can see why. Comment lines and tests are not counted.
+count_matches() { # count_matches <extended-regex>
+  grep -rhsE --include='*.go' --exclude='*_test.go' --exclude-dir=vendor -- "$1" . 2>/dev/null \
+    | grep -cvE '^[[:space:]]*//' | xargs
+}
+
+# NewOtelProviders is the wiring: it installs every provider and, for the slog
+# bridge, calls slog.SetDefault itself — so a service with no slog.SetDefault of
+# its own is still bridged.
+providers=$(count_matches 'NewOtelProviders\(')
+echo "otel_providers_calls=$providers"
+
+# Logs. Plain slog.Info calls are not a verdict: startup and background paths
+# have no request ctx and keep them on purpose (references/migration.md). They are
+# reported for the Phase 4 grep, which decides per call site.
+log_ctx_calls=$(count_matches 'slog\.(Debug|Info|Warn|Error)Context\(')
+log_plain_calls=$(count_matches 'slog\.(Debug|Info|Warn|Error)\(')
+log_foreign=$(count_matches 'logrus\.|zap\.L\(\)|zap\.S\(\)|log\.Print(f|ln)?\(')
+signal_log=absent
+if [ "$providers" -gt 0 ] && [ "$log_ctx_calls" -gt 0 ] && [ "$log_foreign" -eq 0 ]; then
+  signal_log=present
+elif [ "$providers" -gt 0 ] || [ "$log_ctx_calls" -gt 0 ]; then
+  # Bridge without ctx call sites, or call sites still on another logger.
+  signal_log=partial
+fi
+echo "signal_log=$signal_log(providers=$providers ctx_calls=$log_ctx_calls plain_calls=$log_plain_calls other_logger_calls=$log_foreign)"
+
+# Traces. Only constructs that create spans count; bsgrpc's logging interceptors
+# and bsgin's baggage middleware do not.
+tr_server=$(count_matches 'otelhttp\.NewHandler|OtelMiddleware\(|NewHttpServerOtelHandler|otelgin\.Middleware|otelgrpc\.NewServerHandler')
+tr_client=$(count_matches 'otelhttp\.NewTransport|NewHttpClientOtelTransport|WithOtelHttpTransport|WithOtelPropagationInjection|otelgrpc\.NewClientHandler')
+tr_db=$(count_matches 'otelgorm\.NewPlugin|redisotel\.Instrument|otelmongo\.NewMonitor|kotel\.NewKotel')
+outbound=$(count_matches 'http\.NewRequest|http\.(Get|Post)\(|grpc\.(Dial|NewClient)\(|gorm\.Open\(|redis\.New(Client|ClusterClient)\(|mongo\.Connect\(|kgo\.NewClient\(')
+signal_trace=absent
+if [ "$tr_server" -gt 0 ] && { [ "$((tr_client + tr_db))" -gt 0 ] || [ "$outbound" -eq 0 ]; }; then
+  # Server span plus a downstream boundary, or nothing downstream to link to.
+  signal_trace=present
+elif [ "$((tr_server + tr_client + tr_db))" -gt 0 ]; then
+  signal_trace=partial
+fi
+echo "signal_trace=$signal_trace(server=$tr_server client=$tr_client db=$tr_db outbound_sites=$outbound)"
+
+# Metrics. OTel metrics flow once the provider is wired with metrics enabled (the
+# runtime metrics alone are output), or when the service creates its own meter.
+# Native Prometheus instruments do not make the OTel signal present: they are the
+# Phase 2 metrics decision (keep / dual / move / rename), not finished work.
+m_meter=$(count_matches 'otel\.Meter\(|GetMeterProvider\(\)\.Meter\(')
+m_prom=$(count_matches 'prometheus\.(MustRegister|NewCounter|NewGauge|NewHistogram|NewSummary)|promauto\.')
+signal_metric=absent
+if [ "$m_meter" -gt 0 ] || { [ "$providers" -gt 0 ] && [ "$obs_metric_enable" = "true" ]; }; then
+  signal_metric=present
+fi
+echo "signal_metric=$signal_metric(otel_meters=$m_meter native_prometheus=$m_prom)"
+
+# otelgorm registers otelsql metrics unless told not to. When metrics are off,
+# that is telemetry the user declined.
+if [ "$obs_metric_enable" != "true" ] && [ "$(count_matches 'otelgorm\.NewPlugin')" -gt "$(count_matches 'WithoutMetrics\(\)')" ]; then
+  echo "warn_otelgorm_metrics=otelgorm.NewPlugin without WithoutMetrics() while metrics are not enabled"
+fi
+
 # --- Third-party clients -----------------------------------------------------
 # These are the libraries with a documented recipe. Each line is
 # <library>=<version>, or "none" when the dependency is absent, so the caller

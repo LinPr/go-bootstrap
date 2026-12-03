@@ -123,7 +123,7 @@ func TestInitLoggingIsNoOpWithoutMembers(t *testing.T) {
 	}
 
 	// Disabled logging is the same: nothing to wrap.
-	s.BaggageMembers = []string{"x-request-id"}
+	s.Log.BaggageMembers = []string{"x-request-id"}
 	s.Log.Enable = false
 	s.InitLogging()
 	if slog.Default() != prev {

@@ -22,11 +22,6 @@ import (
 	"time"
 
 	bsotel "github.com/LinPr/go-bootstrap/otel"
-	// Import path depends on the branch this service pins, see
-	// references/capability-matrix.md:
-	//   @main      github.com/LinPr/go-bootstrap/otel/handler/slogbaggage
-	//   @go-1.23   github.com/LinPr/go-bootstrap/otel/slogbaggage
-	// The argument form (NewBaggageHandler, WithBaggageMembers) is the same.
 	bslogbaggage "github.com/LinPr/go-bootstrap/otel/handler/slogbaggage"
 )
 
@@ -36,11 +31,6 @@ import (
 type Settings struct {
 	ServiceName    string
 	ServiceVersion string
-
-	// BaggageMembers names the baggage keys copied onto every log record — the
-	// request id, tenant id or correlation id this service's gateway sets.
-	// Empty means no request headers are written into logs.
-	BaggageMembers []string
 
 	Trace  TraceSettings
 	Metric MetricSettings
@@ -77,6 +67,12 @@ type LogSettings struct {
 	Pretty              bool
 	AttributeCountLimit int
 	Rotate              RotateSettings
+
+	// BaggageMembers names the baggage keys copied onto every log record — the
+	// request id, tenant id or correlation id this service's gateway sets.
+	// Empty means no request headers are written into logs. Not part of
+	// bsotel.Config: InitLogging applies it after NewOtelProviders.
+	BaggageMembers []string
 }
 
 type RotateSettings struct {
@@ -174,13 +170,13 @@ func (s *Settings) ToOtel() *bsotel.Config {
 // It is a no-op when no baggage members are configured — the wrapper is only
 // useful when the service named the request headers it wants on every record.
 func (s *Settings) InitLogging() {
-	if len(s.BaggageMembers) == 0 || !s.Log.Enable {
+	if len(s.Log.BaggageMembers) == 0 || !s.Log.Enable {
 		return
 	}
 	slog.SetDefault(slog.New(
 		bslogbaggage.NewBaggageHandler(
 			slog.Default().Handler(),
-			bslogbaggage.WithBaggageMembers(s.BaggageMembers...),
+			bslogbaggage.WithBaggageMembers(s.Log.BaggageMembers...),
 		),
 	))
 }

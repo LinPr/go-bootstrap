@@ -16,6 +16,14 @@ is what a reviewer needs in order to trust those findings.
 | Exporter per signal (production) | http / grpc, endpoint `<collector>` |
 | Conformance checked on | `<date>`, weaver `<version>` |
 
+This run's delta (so a later run is verifiably incremental):
+
+| Signal | State at start | Action this run |
+| --- | --- | --- |
+| logs | present / partial / absent | installed / finished / verify-only |
+| traces | | |
+| metrics | | |
+
 State which signals were declined **before** the findings. Otherwise a metrics-free
 service looks like a service with 76 missing metrics. State the production exporter
 too: a report that only names stdout describes a debug build.

@@ -15,7 +15,7 @@ import (
 router := gin.New()
 router.Use(
     otelgin.Middleware("orders-api"),           // creates the server span
-    bsgin.WithOtelBaggageFromHeader("x-request-id", "x-tenant-id"), // baggage
+    bsgin.WithOtelBaggageFromHeader(settings.Log.BaggageMembers...), // the Phase 2 list
 )
 ```
 
@@ -53,22 +53,10 @@ Anything that snapshots `c.Request` before middleware ran will not.
 
 ## Emitting baggage into logs
 
-Baggage is not automatically attached to log records. Wrap the slog handler:
-
-```go
-import bsslogbaggage "github.com/LinPr/go-bootstrap/otel/handler/slogbaggage"
-
-handler := bsslogbaggage.NewBaggageHandler(
-    slog.Default().Handler(),
-    bsslogbaggage.WithBaggageMembers("x-request-id", "x-tenant-id"),
-)
-slog.SetDefault(slog.New(handler))
-```
-
-Run that after `NewOtelProviders`, or the bridge's logger is replaced.
-
-On `@go-1.23` the package lives at `github.com/LinPr/go-bootstrap/otel/slogbaggage`
-instead; the API is the same.
+Baggage is not attached to log records by itself. `InitLogging()` (Phase 3) wraps the
+slog handler with the members the user chose; the headers passed to
+`WithOtelBaggageFromHeader` must be the same list. See `references/migration.md`
+"Request headers in logs".
 
 ## Verifying
 

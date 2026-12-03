@@ -25,8 +25,8 @@ Three consequences that bite silently:
 3. **`ServiceName` and `ServiceVersion` fall back to `"go-bootstrap"` / `"0.0.0"`
    when empty**, with no error. A service that forgot to load its own name starts fine
    and reports every signal under `service.name=go-bootstrap`, where it looks like the
-   SDK's own telemetry rather than the service's. Always assert the name is non-empty
-   in `Init`.
+   SDK's own telemetry rather than the service's. The settings' `Validate()` rejects
+   an empty name for this reason.
 
 ### Resource attributes and precedence
 

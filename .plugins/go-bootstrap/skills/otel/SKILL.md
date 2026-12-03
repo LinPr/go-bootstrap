@@ -7,139 +7,99 @@ when_to_use: The repo imports or should import github.com/LinPr/go-bootstrap/ote
 # Integrate OpenTelemetry with go-bootstrap
 
 You are wiring an **existing Go service** to `github.com/LinPr/go-bootstrap`. Work in
-phases. Each phase has a gate; do not start the next phase until the gate passes.
-After Phase 2, do not write code until the user confirms the plan.
+phases. Each phase ends in a gate; do not start the next phase until it passes. After
+Phase 2, write no code until the user approves the plan.
 
-The integration has three parts and all are mandatory:
+The integration has three parts, all mandatory:
 
-1. **Instrument** (Phases 3–7) — emit logs, traces and metrics, and leave the service
-   on a production exporter rather than stdout.
-2. **Conform** (Phase 8) — measure the telemetry against the OpenTelemetry semantic
-   conventions and hand the user a written report.
-3. **Review** (Phase 9) — name what the existing code should change next (a shared
-   HTTP client factory, context carried once, duplicated wiring) and let the user
-   decide; do not refactor it inside this change.
+1. **Instrument** (Phases 3–7) — logs, traces and metrics, ending on a production
+   exporter rather than stdout.
+2. **Conform** (Phase 8) — measure the telemetry against the semantic conventions and
+   hand over a written report. It will usually have findings; the point is to tell the
+   user what to fix next, not to claim the work is clean.
+3. **Review** (Phase 9) — name what the existing code should change next and let the
+   user decide; do not refactor it inside this change.
 
-A finished integration that was never measured is not finished. The report is a
-deliverable even when the service has violations, and it usually will: the point is
-to tell the user what to fix next, not to claim the work is clean.
+The skill is run repeatedly on the same service — logs first, traces later, metrics
+after that. **Every run plans and writes only the delta** (Phase 0).
 
 ## Hard rules
 
-1. **Detect before you download.** Run `scripts/detect.sh` first. Never add a
-   dependency before you know the service's Go version, framework, logging library and
-   which third-party clients it uses.
-2. **Never write `@latest`.** Tags can lag `main`. Pick a ref from `references/versions.md`
-   and then pin the exact pseudo-version Go resolves.
-3. **Never start from `Config{}`.** A zero-value `Config` has `Enable: false` on every
-   signal and silently disables all telemetry. Always start from `DefaultConfig()`.
-4. **Never trust remembered signatures.** Before generating code, confirm the API in
-   the version actually installed. `go doc` only answers for a module already in
-   `go.mod`, so this runs after the Phase 1 `go get`:
-   ```bash
-   go doc github.com/LinPr/go-bootstrap/otel
-   go doc github.com/LinPr/go-bootstrap/otel/filelog
-   ```
-   Before that point, read the source instead — the path is the `Dir` that
-   `go mod download -json` printed:
-   ```bash
-   sed -n '1,90p' "$DIR/provider.go"
-   ```
-   If either disagrees with `references/api-surface.md`, the installed code wins; say
-   so in the final report so the skill can be updated.
-5. **Alias every import.** These package names collide with upstream packages, so an
-   unaliased import will fight `go.opentelemetry.io/otel`, `net/http`,
-   `google.golang.org/grpc`, `gin` and `resty`:
-   ```go
-   bsotel  "github.com/LinPr/go-bootstrap/otel"
-   bshttp  "github.com/LinPr/go-bootstrap/http"
-   bsgrpc  "github.com/LinPr/go-bootstrap/grpc"
-   bsgin   "github.com/LinPr/go-bootstrap/gin"
-   bsresty "github.com/LinPr/go-bootstrap/resty"
-   ```
-6. **`ctx` is the trace.** Every span and every trace-linked log comes from the
-   context passed in. Passing `context.Background()` inside a request path silently
-   produces orphan telemetry that looks correct in isolation. See
-   "Context propagation" below; this is the rule most integrations get wrong.
-7. **Never instrument a library the user has not approved.** If a client library has
-   no recipe, stop at Phase 2 and ask. Do not silently swap in a lookalike package.
-8. **Do not touch unrelated code.** No renames, no formatting sweeps, no dependency
-   upgrades beyond what the plan lists.
-9. **Configuration comes from the service's config file, never from env vars added to
-   business code.** The service already has a loader (toml, yaml, flags, a config
-   centre); the observability block is another section in that file. Do **not** add
-   `os.Getenv` reads for observability so a test harness can redirect exporters —
-   that is a second, undocumented config channel that production inherits silently.
-   When a tool needs a different endpoint (weaver, an e2e test), point the service at
-   a **generated throwaway config file** with `-config <path>` instead.
-   `example/otelconf` follows this too: it reads no environment variable at all.
-
-## Context propagation
-
-OpenTelemetry has no ambient state: a span is only parented if the *caller's*
-`context.Context` reaches the instrumentation. **Read `references/context.md` before
-writing Phase 5 code.** The three rules that break traces when ignored:
-
-- every I/O function takes `ctx context.Context` first, and passes the received one
-  down (derive only to add a deadline);
-- no `context.Background()` / `context.TODO()` below `main` — a shutdown path uses
-  `context.WithoutCancel(ctx)` plus a timeout;
-- never store a context in a struct field, including a `*gorm.DB` built with
-  `Session{Context: ...}`.
-
-Gate: before Phase 5 code is written, grep the diff for `context.Background` /
-`context.TODO` inside non-`main` packages and confirm each remaining one is a
-shutdown path.
+1. **Detect before you download.** Run `scripts/detect.sh` first. Add no dependency
+   before you know the Go version, framework, logger and third-party clients.
+2. **Never `@latest`, never an unpinned version.** Every version comes from
+   `references/versions.md`; pin the pseudo-version Go resolves.
+3. **Never start from `Config{}`.** Its `Enable` fields are `false` and silently
+   disable every signal. Start from `bsotel.DefaultConfig()`.
+4. **Never trust remembered signatures.** Check the installed API with `go doc` after
+   the Phase 1 `go get`, or read the source at the `Dir` Phase 1 printed before that.
+   If it disagrees with this skill, the installed code wins — say so in the hand-off.
+5. **Alias every import** — the package names collide with upstream ones:
+   `bsotel`, `bshttp`, `bsgrpc`, `bsgin`, `bsresty`, `bslogbaggage`.
+6. **`ctx` is the trace.** Every span and trace-linked log comes from the context
+   passed in; `context.Background()` in a request path produces orphan telemetry that
+   looks correct in isolation. Read `references/context.md` before Phase 5.
+7. **Never instrument a library the user has not approved.** No recipe means ask in
+   Phase 2; never swap in a lookalike package.
+8. **Do not touch unrelated code.** No renames, no formatting sweeps, no upgrades
+   beyond what the plan lists.
+9. **Configuration comes from the service's config file — never from new env reads.**
+   The observability block is one more section in the file the service already loads.
+   Do not add `os.Getenv` for observability, not even so a test harness can redirect
+   exporters: that is a second config channel production inherits silently. A tool
+   that needs another endpoint (weaver, an e2e test) gets a **throwaway config file**
+   via the service's own `-config` flag. Preserving an existing env-driven loader is
+   fine; adding to it is not. `example/otelconf` reads no environment variable.
 
 ## Phase 0 — Detect (read only)
-
-Run:
 
 ```bash
 bash scripts/detect.sh .
 ```
 
-It prints `key=value` lines. Read:
+It prints `key=value` lines:
 
-- `go_version` — the `go` directive, the authority on the toolchain
-- `framework`, `logger`, `otel_existing`, `entrypoints`
-- `dep_<library>=<version> imported|unused` for each third-party client it knows
-  (`gorm`, `redis`, `mongo`, `mongo2`, `kafka`, `sqlx`, `pgx`, `mysql`, `kafka-sarama`,
-  `amqp`, `elastic`)
-- `instrumented` — what is already wired, so a second run is incremental
-- **Review hints** (Phases 9 use them, not the plan): `http_clients_constructed`,
-  `with_context_calls`, `slog_set_default_calls`, `metrics_handler_sites`. A count
-  above one on the client or handler fields usually means a shared factory or a single
-  `/metrics` owner is worth proposing later.
+| Key | Use it for |
+| --- | --- |
+| `go_version`, `go_source`, `toolchain` | the ref in Phase 1; `go_version` is the `go` directive |
+| `framework`, `logger`, `entrypoints` | which recipes apply, and the log migration scope |
+| `dep_<lib>=<version> imported\|unused` | the third-party library table |
+| `have_<module>`, `replace_<module>` | already-pinned go-bootstrap modules — reuse them |
+| `instrumented` | what is already wired, per library |
+| `signal_log` / `signal_trace` / `signal_metric` | the delta (below); the counts in parentheses are the evidence |
+| `observability_config`, `obs_<signal>_enable` | the existing config block and each signal's flag (`unset` = no key) |
+| `otel_providers_calls` | `NewOtelProviders` call sites — more than one per process is a defect |
+| `warn_otelgorm_metrics` | otelgorm will emit metrics the user has not enabled |
+| `http_clients_constructed`, `with_context_calls`, `slog_set_default_calls`, `metrics_handler_sites` | Phase 9 review only |
 
-Also open `go.mod`, the `main` package, and the existing config loading. Confirm the
-service has a **config file** loader; if it reads env vars only, the plan must extend
-that loader's schema (or accept values as parameters), never add new env reads (hard
-rule 9).
+Also open `go.mod`, the `main` package and the existing config loader.
 
-**A second run is incremental.** `detect.sh` reports `instrumented=` for exactly this
-reason: if it lists `otelhttp` or `go-bootstrap`, part of the work is already done.
-Read that list before planning and do not re-install what is there — a second
-`otelhttp.NewHandler` on the same route double-counts every request, and a second
-`slog.SetDefault` replaces the first bridge. The plan's file list must therefore be
-"what is missing", not "everything the recipes say".
+### Plan the delta, not the whole integration
 
-The same applies to the log migration: `logger=` shows what is still in use. A repo
-already on slog has no migration step; a repo on logrus has one. Do not convert call
-sites that already use `slog.XxxContext`.
+| `signal_*` | Meaning | This run |
+| --- | --- | --- |
+| `absent` | nothing wired | full install: dependencies, config, wiring, call sites |
+| `partial` | half there — providers but no `XxxContext` call sites, or call sites still on another logger; server spans but uninstrumented outbound calls | **finish the missing half only** |
+| `present` | wired end to end | run that signal's gate, then say "already integrated" |
 
-Gate: if `go_version` is below **1.23**, stop. OpenTelemetry's Go semantic
-conventions and the modules in this repository do not support anything older, so the
-correct recommendation is to upgrade the module's `go` directive, not to work around
-it. Say so explicitly and let the user decide — do not edit `go.mod` to a version
-the service's own build cannot produce.
+`obs_<signal>_enable` is what the user asked for; `signal_*` is what the code does.
+Plan against the difference. `signal_metric=absent` with `native_prometheus>0` is not
+"nothing to do" — it is the Phase 2 metrics decision.
 
-Gate: present the third-party library table from `detect.sh` to the user in Phase 2,
-with a `recipe available` column. For every `imported` row with **no** recipe, the
-user has to explicitly approve the integration before you proceed; otherwise that
-client stays uninstrumented and the report says so.
+- **Never install a boundary twice.** A second `otelhttp.NewHandler` double-counts
+  every request; a second `slog.SetDefault` replaces the bridge and drops wrappers
+  installed after it; a second `otelgorm` plugin doubles the callbacks.
+- **Reuse pinned modules.** If `have_otel` is set, keep that version.
+- **Config is additive.** Add or flip only the keys the new signal needs; never reset
+  another signal's `enable`.
+- **Reuse the existing settings type and mapping** (Phase 3). One config type, one
+  mapping, one `NewOtelProviders` per process.
 
-The recipes and the libraries they cover, so the table can be filled in exactly:
+Gate: `go_version` is **1.23 or newer**. Older: stop, and recommend upgrading the `go`
+directive as the user's decision. Never edit `go.mod` to a version the service's own
+build cannot produce.
+
+Gate: the third-party library table is ready for Phase 2, with a recipe column:
 
 | `detect.sh` key | Library | Recipe |
 | --- | --- | --- |
@@ -147,564 +107,336 @@ The recipes and the libraries they cover, so the table can be filled in exactly:
 | `dep_redis` | `redis/go-redis/v9` | `recipes/redis.md` |
 | `dep_kafka` | `twmb/franz-go` | `recipes/kafka-franz-go.md` |
 | `dep_mongo` | `go.mongodb.org/mongo-driver` v1 | `recipes/mongo.md` |
-| `dep_mongo2` | `go.mongodb.org/mongo-driver/v2` | **none — the v1 monitor does not compile; ask the user** |
-| `dep_sqlx`, `dep_pgx`, `dep_mysql`, `dep_kafka-sarama`, `dep_amqp`, `dep_elastic` | — | **none — ask the user** |
+| `dep_mongo2` | mongo-driver v2 | **none** — the v1 monitor does not compile |
+| `dep_sqlx`, `dep_pgx`, `dep_mysql`, `dep_kafka-sarama`, `dep_amqp`, `dep_elastic` | — | **none** |
+
+Every `imported` row without a recipe needs the user's explicit approval, or it stays
+uninstrumented and the report says so.
 
 ## Phase 1 — Pick a ref and resolve it
 
-Read `references/versions.md`. In short:
-
-| service `go` directive | ref |
-| --- | --- |
-| `>= 1.26.10` | `@main` |
-| `1.23` – `1.26.9` | `@go-1.23` |
-| `< 1.23` | unsupported — recommend upgrading the `go` directive |
-
-Resolve before editing `go.mod`, so nothing changes if the module does not fit:
+Pick the ref from `references/versions.md` (`>= 1.26.10` → `@main`, `1.23`–`1.26.9` →
+`@go-1.23`). Resolve before touching `go.mod`:
 
 ```bash
 go mod download -json github.com/LinPr/go-bootstrap/otel@<ref> | grep -E '"(Version|Dir|Error)"'
 ```
 
-Gate: this prints a `Dir` and no `Error`. Record the resolved `Version`; that is the
-pseudo-version to pin. If it reports `requires go >= ...`, you picked the wrong ref —
-go back to the table. Do not answer by raising the service's Go version.
+Gate: a `Dir` and no `Error`. Record `Version` — that pseudo-version is what you pin.
+`requires go >= ...` means the wrong ref; go back to the table, never raise the
+service's Go version.
 
-Then add the modules to `go.mod` and confirm their real API. `go mod download` above
-only populated the module cache; nothing in the service can import the package until
-it is required, and `go doc` fails on an unrequired module:
+Then require the modules. `go mod download` only fills the cache, and `go doc` fails on
+a module that is not required:
 
 ```bash
-go get github.com/LinPr/go-bootstrap/otel@<resolved pseudo-version>
-go get github.com/LinPr/go-bootstrap/http@<resolved pseudo-version>   # only if Phase 2 will use it
+go get github.com/LinPr/go-bootstrap/otel@<pseudo-version>
+go get github.com/LinPr/go-bootstrap/http@<pseudo-version>    # only what Phase 2 uses
 go mod tidy
-go doc github.com/LinPr/go-bootstrap/otel          # now it answers
+go doc github.com/LinPr/go-bootstrap/otel
 ```
 
-Gate: `go doc` prints the package. If it still says
-`no required module provides package`, the `go get` used a ref instead of the pinned
-pseudo-version, or ran in the wrong module.
+Pin the upstream and third-party instrumentation from `references/versions.md` the
+same way — their newest releases require Go 1.25–1.26.
 
-**Do not continue to Phase 2 until this gate passes.** Hard rule 4 depends on it:
-every API check for the rest of the integration runs `go doc` against the module that
-`go get` installed, so skipping this step turns "verify, do not remember" into
-"remember". The only alternative is reading the source at the `Dir` from the first
-gate, which the rule also allows — but then say so in the hand-off.
+Gate: `go doc` prints the package, and the `go` directive in `go.mod` did not move.
+**Do not continue until this passes**: every later API check (hard rule 4) runs
+against what `go get` installed.
 
-Also pin the upstream instrumentation the recipes use, because their newest releases
-require Go 1.26:
+## Phase 2 — Decide with the user, write the plan, then stop
 
-| Service ref | `otelgin`, `otelgrpc`, `otelhttp` | `otelmongo` |
-| --- | --- | --- |
-| `@main` | `v0.72.0` | `v0.72.0` |
-| `@go-1.23` | `v0.63.0` | `v0.63.0` |
+### Questions
 
-The third-party client instrumentation has its own versions; take them from
-`references/versions.md`, and always confirm with `go doc` after `go get`.
+Use the question tool, **one decision per question**, multi-select when the answer is
+a set. Never bundle independent choices into one option ("logs + traces").
 
-## Phase 2 — Signals, libraries, plan, then stop
+- **Signals** — multi-select: `logs`, `traces`, `metrics`. Recommend one with the reason.
+- **Go directive** — only when it must change; name the current value.
+- **Request headers on logs** — which headers (request id, tenant id, correlation id)
+  go onto every record. Never guess: the name depends on the gateway. Empty is valid.
+- **Instrumentation depth** — multi-select, one option per boundary (`server span`,
+  each outbound client family, `gorm`, ...).
+- **Existing Prometheus metrics** (when `native_prometheus>0`) — may names change?
+  A rename breaks dashboards and alerts, so it needs an explicit yes.
+- **Production exporter** per signal — `http` or `grpc`, and the collector address. If
+  unknown, plan `http` with a placeholder that must be filled before deploy.
 
-### Ask with one item per question
+Count the log call sites to convert when the service is not on `slog.XxxContext`; it
+is usually the largest part of the diff.
 
-Use the question tool with **one question per decision**, and let a question carry
-several items only when the answer is genuinely a set (a multi-select). Do not encode
-three independent signals as three options of one single-select question — the user
-then has to guess that "logs + traces" is a bundled choice, and a fourth signal or a
-metric sub-decision has nowhere to go.
+### The plan
 
-Shape the questions like this:
+Write **`otel-report/integration-plan.md`**, and **print a short summary in the same
+message** — what changes per area, what the result will look like, and the risks — so
+the user can judge it without opening the file. The file states:
 
-- **Signals** — a multi-select with one option per signal: `logs`, `traces`,
-  `metrics`. The user ticks what they want; nothing is bundled into compound options.
-  Say which signal you recommend and why, in the option description.
-- **Go directive** — single-select, only when it must change (1.22 or lower): upgrade
-  to the minimum `go-bootstrap` needs, or stop. Name the exact current value.
-- **Log baggage headers** — free text / single question. Empty is valid.
-- **Instrumentation depth** — a multi-select with one option per boundary
-  (`server span`, each outbound client family, `gorm`, ...), or a single-select over
-  named depths only if the depths really are exclusive. Prefer the former.
+- **the delta table** first: signal → `signal_*` state → install / finish / verify-only
+- signals enabled, with the debug and production exporter for each
+- modules to add with exact pseudo-versions, and pinned modules reused as-is
+- the third-party library table: version, recipe yes/no, decision
+- every file that changes, every config key added or flipped
+- the log migration: logger, call-site count, baggage members
+- the metrics decision per existing instrument (`references/migration.md`)
+- ctx-propagation changes: functions gaining a `ctx`, `context.Background()` removed
+- what the operator supplies (endpoint, headers, `/metrics` exposure), and what is out
+  of scope
 
-The same rule applies to every later question: one decision per question, and
-multi-select when the answer can include more than one item. Do not write options
-like "logs + traces" or "server + client + gorm" that merge independent choices.
+### Risks
 
-### Then: a plan file, a chat summary, and the risks
+Put a **风险** section in the plan and the summary. At least:
 
-Ask, because each answer changes the size of the diff:
+- changing the `go` directive (the service's CI must produce that toolchain)
+- new dependencies and the transitive upgrades they drag in
+- ctx gaps: functions that need a `ctx` parameter, and how many callers change
+- instrumentation that emits more than asked (`otelgorm` metrics without
+  `WithoutMetrics()`)
+- the stdout → collector switch, the change most likely to drop telemetry silently
+- dashboards and alerts affected by any metric rename
 
-- **Which request headers should appear on every log record?** (a request id, a tenant
-  id, a correlation id). Do not guess — the name depends on the service's gateway.
-  Empty is a valid answer: no request headers are written into logs.
-- **Is the service's logging already `slog`?** If it uses logrus, zap or a package
-  level logger, the call sites have to be converted to `slog.XxxContext(ctx, ...)` or
-  the records never carry a trace id. Count the call sites and put that in the plan;
-  it is usually the largest part of the work.
-- **Does the service already export Prometheus metrics?** If yes, ask whether the
-  existing metric names may change. Renaming to conformant OTel names breaks
-  dashboards and alerts, so it needs an explicit yes. When `Metric.Enable` is false,
-  touch nothing at all.
-- **Which production exporter does each signal use?** `stdout` is only for the first
-  wiring pass; production pushes to a collector over `http` or `grpc`. Ask now, so
-  the plan can carry a production config alongside the debug one (see "Production
-  config" below). If the user does not know yet, default the plan to `http` with a
-  placeholder collector URL and say it must be filled before deploy.
+For each, say whether the plan proceeds by default or needs the user's answer. Never
+decide an invasive one silently.
 
-Then write the plan to **`otel-report/integration-plan.md`**, and **in the same
-message, print a short summary of the plan in the conversation** — not only a path to
-the file. The user should be able to judge the plan without opening it. The chat
-summary lists, in a few bullets:
-
-- what changes, grouped by file/area (one line each)
-- what the result will look like (which spans, which log fields, which metrics)
-- the risks and open questions (next section)
-
-The plan file itself must state:
-
-- which signals are enabled, and which exporter each uses (debug and production)
-- which modules will be added, with the exact pseudo-versions
-- **the third-party library table**: library, version, recipe available yes/no, and
-  the decision (instrument / skip / ask again later)
-- whether the service has a collector endpoint
-- every file that will change, and every config key that will be added
-- **the logging migration**: logger in use, number of call sites to convert, and the
-  baggage members chosen above
-- **the metrics decision**: which existing instruments stay as Prometheus, which move
-  to the meter, and whether any rename was approved
-- the ctx-propagation changes this will require (which functions gain a `ctx` first
-  parameter, and which `context.Background()` call sites disappear)
-- what the operator must supply (endpoint, headers, `/metrics` exposure)
-- what is explicitly out of scope
-
-### Risks — state them, and let the user decide
-
-A plan is not ready until it names what can go wrong and who owns the decision. Put a
-"风险" section in the plan and in the chat summary. Cover at least:
-
-- **Changing the `go` directive** (a module-wide declaration; the service's own build
-  and CI must produce that toolchain).
-- **New dependencies** and the transitive upgrades they drag in (an OTel SDK update
-  can bump `google.golang.org/grpc`, `golang.org/x/net`, etc.).
-- **Context propagation gaps**: a function that does I/O without a `ctx` needs its
-  signature changed, and every caller with it. Say how many.
-- **Instrumentation that emits more than asked**: `otelgorm` pulls `otelsql` metrics;
-  a metrics-declined service must add `WithoutMetrics()`.
-- **Exporter switch risk**: moving from `stdout` to a collector is the change most
-  likely to silently drop telemetry; the plan must schedule a re-check after it.
-- **Dashboard/alert impact** if any metric is renamed.
-
-For each risk, say whether the default plan proceeds anyway and why, or whether it
-needs the user's answer. Do not decide an invasive one silently.
-
-Gate: `otel-report/integration-plan.md` exists, the chat summary was printed, the
-risks were listed, and the user has approved. Creating the file is part of the plan;
-do not start Phase 3 before the approval.
-
-For a first integration, prefer `stdout` exporters for everything while wiring. But
-the plan must also include the **production config** (Phase 6) — see "Production
-config" below — so the user is not left with a service that only logs to stdout.
+Gate: the plan file exists, the summary and risks were printed, and the user approved.
 
 ## Phase 3 — Configure and initialize, without a wrapper
 
-**Do not generate an `internal/observability` package with `func Init(ctx) (func() error, error)`.**
-That layer is a wrapper this skill used to recommend and it is not what a service
-should have: it hides the mapping from the service's configuration to the SDK struct,
-and it gives the service a second config schema to keep in sync. The service calls
-`bsotel.NewOtelProviders` directly, once, from `main`.
+`main` calls `bsotel.NewOtelProviders` directly, once. **Do not generate an
+`internal/observability` package with `func Init(ctx) (func() error, error)`**: it hides
+the mapping and adds a second schema to keep in sync. If `observability_config` already
+names a settings type and mapping, extend them instead of generating new ones.
 
-Before writing the mapping, read `references/config.md`'s "Merge semantics". Three
-behaviours there silently produce wrong code: `bool` fields such as `Enable` are
-assigned directly, the numeric fields treat zero as "keep the default", and an empty
-`ServiceName` falls back to `go-bootstrap` instead of failing.
+### The service owns the schema; the library does no deserialization
 
-### The library does not deserialize: the service does
+`bsotel.Config` and its sub-structs have **no struct tags**, by design. Decoding a file
+straight into them leaves every multi-word field at zero with no error — measured:
+`service.name = "go-bootstrap"`, `sampling_ratio = 0`. The service decodes with
+**whatever loader it already uses** and maps field by field:
 
-`bsotel.Config`, `LogConfig`, `TraceConfig` and `MetricConfig` carry **no struct
-tags** — by design. The library is not a config loader, so it never sees a file, and
-decoding a file into these structs would leave `service_name`, `sampling_ratio`,
-`interval_seconds` and every other multi-word field at its zero value with no error.
-Measured: a YAML file decoded into `bsotel.Config` kept
-`service.name = "go-bootstrap"` and `sampling_ratio = 0`.
+- an existing `conf` package / `LoadConfig` → add an `observability` block there
+- env-only service → map from its existing env loader (hard rule 9: add no new reads)
+- no config layer → take the values as parameters
+- never add a config library to `go.mod` for this integration
 
-So the service owns the schema, decodes the file with **whatever it already uses**,
-and maps the result onto `bsotel.Config` field by field.
+Read `references/config.md`'s "Merge semantics" before writing the mapping: `bool`
+fields are assigned directly, zero numerics keep the default, an empty `ServiceName`
+silently becomes `go-bootstrap`. Keep the mapping one line per field, with no defaults
+of its own — defaults belong to `DefaultConfig()`.
 
-**Do not prescribe a config library.** Which loader a service uses — viper,
-yaml.v3, toml, envconfig, a hand-rolled `flag` + struct, a remote config centre —
-is an existing decision of that codebase, and this integration must not change it.
-Find the loader already in the repo in Phase 0 and extend that schema, or hand the
-values across as parameters when the service has no config file at all. Concretely:
-
-- if `LoadConfig` / `InitConf` / a `conf` package already exists, add an
-  `Observability` block to it and map from there
-- if the service reads env vars only, map from those; do not add a file
-- if there is no configuration layer, take the values as function parameters and
-  skip the file entirely
-- never add a config dependency to `go.mod` for this integration alone
-- **never introduce a new environment variable into business code.** Preserving an
-  existing env-driven loader is fine; adding `os.Getenv` reads for observability (or
-  for a test harness) is not — the config file is the single source (hard rule 9).
-
-`example/otelconf` uses `gopkg.in/yaml.v3` only because the example has no other
-loader; it is one possible shape, not the required one. Reuse its structure — a
-tagged struct of the service's own, a `validate`, then a mechanical mapping — and
-nothing else.
-
-**Template and example are two views of the same shape, not two designs.** Use the
-template when the service has no `conf` package yet, and the example when it does:
+Two references share the same shape and method names — `Validate()`, `ToOtel()`,
+`InitLogging()` — so code from either reads the same:
 
 | | `templates/otel_config.go.tmpl` | `example/otelconf` |
 | --- | --- | --- |
-| purpose | copy into a service that has no config layer | read it to see the whole thing wired |
-| input | a `Settings` struct the caller fills | a `config.yaml` + `Load` |
-| API | `Validate()`, `ToOtel()`, `InitLogging()` | same names, plus the file loading |
-| tags | none — no format assumed | `yaml` tags, because it parses a file |
+| use when | the service has no config layer yet; copy it | you want to see it wired to a real file |
+| input | a `Settings` struct the caller fills | `config.yaml` + `Load` (yaml.v3, only because the example has no other loader) |
+| tags | none | `yaml`, because it parses a file |
 
-They deliberately share the method names (`Validate`, `ToOtel`, `InitLogging`) so
-code generated from one reads the same as the other. When they disagree, the
-template wins for generated code and the example wins for anything file-shaped; say
-which one you followed in the hand-off.
+### Schema
 
-Keep the mapping mechanical — one line per field, no defaults invented in it. Every
-default belongs in `DefaultConfig()`; a second set of defaults here is how the two
-drift apart.
-
-### Config lives at the top level
-
-The observability block is a **sibling** of the service's other sections, not nested
-inside one of them:
+A **top-level** `observability:` section, sibling of the service's others:
 
 ```yaml
 observability:
-  service_name: vnet-bff
+  service_name: orders-api
   service_version: 1.0.0
   trace:
     enable: true
-    exporter: http                          # stdout | http | grpc
-    remote_addr: http://127.0.0.1:4318/v1/traces
-    headers:
-      Authorization: Basic <token>
-    pretty: true
+    exporter: http                    # stdout | http | grpc
+    remote_addr: http://collector:4318/v1/traces
     sampling_ratio: 1.0
   metric:
     enable: true
-    exporter: http                          # stdout | http | grpc
-    remote_addr: http://127.0.0.1:4318/v1/metrics
+    exporter: http
+    remote_addr: http://collector:4318/v1/metrics
     interval_seconds: 30
     enable_runtime_metrics: true
-    cardinality_limit: 2000
   log:
     enable: true
-    logger: slog                            # slog only — see the rule below
-    exporter: http                          # stdout | http | grpc | file | file_json | file_otlp_json
-    level: debug
-    pretty: false
-    attribute_count_limit: 128
-    rotate:                                 # file exporters only
-      filename: ./logs/vnet-bff.log
-      max_mb: 1024
-      max_day: 1
-      max_backups: 1
-      local_time: true
-      compress: true
+    logger: slog
+    exporter: http                    # also file | file_json | file_otlp_json
+    remote_addr: http://collector:4318/v1/logs
+    level: info                       # debug | info | warn | error
+    baggage_members: [x-request-id]   # the Phase 2 answer; empty = none
 ```
 
-Rules for the schema:
-
-- top-level `observability:`; do not bury it under `server:` or `app:`
-- one `enable` per signal, so a declined signal is off on purpose (Phase 2)
-- `exporter` is validated at load time against the values in `references/config.md`;
-  an unknown string otherwise fails with a generic unsupported-exporter message from
-  deep inside initialization
-- `service_name` is validated as non-empty, because an empty one becomes
-  `go-bootstrap` silently
-- HTTP exporters take a full signal URL, gRPC ones take `host:port`; both are
-  insecure
-- **`logger` is `slog`.** Recommend slog to every service and generate it as the
-  default. `zap` compiles and works, but do not offer it as an equal option: a
-  service on zap gets `slog` bridging only when its call sites are converted, and
-  the two bridges have different caller-attribute behaviour. `logrus` and `logr` are
-  accepted by the SDK and install nothing — refuse them outright (Phase 4).
+- one `enable` per signal, so a declined signal is off on purpose
+- `Validate()` rejects an empty `service_name`, an unknown `exporter`, and any `logger`
+  other than `slog` — the library accepts all three and misbehaves later
+- `http` takes a full per-signal URL, `grpc` takes `host:port`; **both are plaintext**
+  (`WithInsecure()` is hard-coded)
+- full field list, rotation and headers: `references/config.md`
 
 ### Wire it into `main`
 
-`templates/otel_config.go.tmpl` is the reference shape: a `Settings` struct the
-service fills from its own loader, `Settings.Validate()`, `Settings.ToOtel()` and
-`Settings.InitLogging()`. `example/otelconf` is the same flow with the config
-file wired in. Use one of them, do not invent a third shape.
-
 ```go
-settings := loadSettings(path)      // the service's own loader + validation
+settings := loadSettings(path)      // the service's own loader
 if err := settings.Validate(); err != nil {
     return fmt.Errorf("config: %w", err)
 }
 if _, err := bsotel.NewOtelProviders(settings.ToOtel()); err != nil {
     return fmt.Errorf("initialize otel: %w", err)
 }
-settings.InitLogging()              // the baggage wrapper, after SetDefault
+settings.InitLogging()              // baggage wrapper; must run after NewOtelProviders
 defer func() {
     ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
     defer cancel()
     if err := bsotel.ShutdownOtelProvider(ctx); err != nil {
-        fmt.Fprintf(os.Stderr, "observability shutdown: %v\n", err)  // slog is gone here
+        fmt.Fprintf(os.Stderr, "observability shutdown: %v\n", err) // slog is gone here
     }
 }()
 ```
 
-Call it exactly once, before the server starts, and defer the shutdown before
-anything else so it runs last. Report startup and shutdown failures on `os.Stderr`: a
-failure printed after the slog handler stopped goes nowhere.
+Once, before the server starts, with the shutdown deferred first so it runs last.
+Startup and shutdown failures go to `os.Stderr`: after shutdown slog writes nowhere.
 
-Gate: `go build ./...` passes, and the service starts with values read from the file —
-change `service_name` in the config and confirm the exported resource reflects it.
+Gate: `go build ./...` passes, and changing `service_name` in the file changes the
+exported resource.
 
 ## Phase 4 — Route logs into OTel
 
-**`slog` is the supported bridge.** Generate it for every service, and recommend it
-without offering an equivalent alternative. `zap` exists in the library but do not
-propose it unless the service already uses zap everywhere and converting the call
-sites is out of scope — say so explicitly in the plan when that happens, and note
-that its caller attributes differ from the slog bridge.
+`signal_log=present`: no logging work. Do not call `slog.SetDefault` again or rewrap
+the handler; run the gate and move on. `partial`: finish only what is missing.
 
-- `slog` → `Log.Logger = bsotel.LoggerTypeSlog`. This sets `slog.SetDefault`.
-- `zap` → `Log.Logger = bsotel.LoggerTypeZap`. `zap.ReplaceGlobals`. Only when the
-  service is already on zap.
-- `logrus` / `logr` → **refuse**. They are accepted by the config without error but
-  install nothing, so logs silently never reach OTel. Offer the team either a bridge
-  they own, or migration of the call sites to slog.
+**`slog` is the bridge.** `NewOtelProviders` installs it and calls `slog.SetDefault`.
+`zap` works but is never offered as an equal option — only when the service is on zap
+everywhere and converting is out of scope, stated in the plan. `logrus` and `logr` are
+accepted by the config and install nothing: refuse them, and offer migration to slog.
 
-Regardless of the bridge, `Log.Level` accepts only `debug`, `info`, `warn`, `error`;
-anything else fails initialization.
+**The call sites are the work.** A record without a request `ctx` carries no trace id,
+whatever the handler. Converting to `slog.XxxContext(ctx, ...)` — the rules, the sweep
+order, the leftover grep, and the request-header (`slogbaggage`) setup — is in
+`references/migration.md`.
 
-For trace correlation, use `slog.InfoContext(ctx, ...)`. The `ctx` variant is what
-lets the handler pick up the span context; `slog.Info(...)` cannot, no matter how the
-handler is configured.
-
-### The call sites are the bulk of the work
-
-Installing the bridge is not enough: a service that keeps logging through
-logrus, zap or a package-level `slog.Info` still emits records with **no trace
-id**. Converting those call sites to `slog.XxxContext(ctx, ...)` is part of
-Phase 4, not an optional extra, and it is usually the largest diff in the
-integration. Count it in the Phase 2 plan.
-
-Read `references/migration.md` for the transformation rules, the sweep order, the
-`verify_trace.py` gate and the request-header (`slogbaggage`) setup. In one line:
-every record gets the request `ctx`, and which headers reach the logs is the
-user's answer to the Phase 2 question, not a literal in the code.
-
-Gate: `go build ./...`, then
+Gate: `go build ./...`, then capture one real request:
 
 ```bash
 go run ./cmd/api > /tmp/otel-run.log 2>&1     # trigger one request, then stop it
 python3 scripts/verify_trace.py /tmp/otel-run.log --require-log
 ```
 
-It exits non-zero when no record carries a non-zero trace id.
+Non-zero exit means no record carries a trace id.
 
 ## Phase 5 — Instrument the boundaries
 
-Load exactly the recipes that match Phase 0 **and** the approved library table:
+Load the recipes that match Phase 0 **and** the approved table, only for boundaries
+`signal_trace` reports missing. Wrapping an instrumented boundary again is a defect.
 
 | Detected | Recipe |
 | --- | --- |
 | `net/http` server or client | `recipes/net-http.md` |
 | gin | `recipes/gin.md` |
 | gRPC | `recipes/grpc.md` |
-| resty v3 client | `recipes/resty.md` |
-| `dep_gorm` imported | `recipes/gorm.md` |
-| `dep_redis` imported | `recipes/redis.md` |
-| `dep_kafka` imported | `recipes/kafka-franz-go.md` |
-| `dep_mongo` imported | `recipes/mongo.md` |
+| resty v3 | `recipes/resty.md` |
+| `dep_gorm` / `dep_redis` / `dep_kafka` / `dep_mongo` imported | `recipes/gorm.md` / `redis.md` / `kafka-franz-go.md` / `mongo.md` |
 
-A service usually needs more than one. Do not invent glue between modules: they are
-independent, and each only does its own job.
+The modules are independent; do not invent glue between them. A client with no recipe
+(`sqlx`, raw `pgx`, `sarama`, `amqp`, Elasticsearch) was either approved in Phase 2 —
+then a community contrib package or a thin `otel.Tracer` wrapper, reported as
+team-written — or it stays uninstrumented.
 
-Anything else (`sqlx`, `pgx` raw, `sarama`, `amqp`, Elasticsearch) has no recipe here.
-Ask before instrumenting: the honest options are a community contrib package, or a
-thin `otel.Tracer` wrapper around the client the team already trusts. In both cases
-the report must say the client is instrumented by team-written code, not by this
-skill.
+**The service's own metrics** follow the Phase 2 decision; the four options and the
+rename checklist are in `references/migration.md`. When metrics are disabled, change
+nothing — existing Prometheus instruments, registration and `/metrics` stay as they are.
 
-### The service's own metrics
-
-Decide per metric what happens, and get the user's approval before renaming
-anything: a rename breaks every dashboard and alert that references the old name.
-When `Metric.Enable` is false, change nothing at all — the existing Prometheus
-instruments, registration and `/metrics` handler stay exactly as they are.
-
-Read `references/migration.md` for the four options (leave as Prometheus, dual
-export, move keeping the name, move and rename), the approval checklist, and the
-two notes about the always-registered Prometheus reader.
-
-Finally, make one real request end to end and let the verifier assert the path:
-
-```bash
-go run ./cmd/api > /tmp/otel-run.log 2>&1     # trigger one request, then stop it
-python3 scripts/verify_trace.py /tmp/otel-run.log \
-  --require-log --require-server-span --require-client-span
-```
-
-Exit 0 means a server span and a client span share one trace, the spans are
-linked to a parent, and a log record carries that trace id.
-`shared_server_client_traces=0` is the signature of an outbound call that dropped
-the context.
-
-## Phase 6 — Switch to a collector
-
-Only after Phase 5 is green:
-
-- `ExporterTypeHTTP` needs a full URL (`http://host:4318/v1/logs`).
-- `ExporterTypeGRPC` needs `host:port` (`host:4317`).
-- Both are insecure: `https://` is still plaintext. Say this out loud rather than
-  implying TLS works.
-- Metrics always register a Prometheus reader as well, so either expose `/metrics`
-  with `promhttp.Handler()` or tell the user they can ignore it.
-- **Exporter settings live in the config file, not in the service's env reads.** If a
-  platform team insists on `OTEL_EXPORTER_OTLP_*`, the mapping belongs in the
-  service's settings layer, but only if the user asked for it — see hard rule 9. The
-  default integration reads the endpoint from the config file like every other
-  setting.
-- `scripts/weaver_check.sh` exports **nothing** to the service. Generate a throwaway
-  config file that points the exporters at `127.0.0.1:<port>` and start the service with
-  `-config <that file>` (see `references/conformance.md`).
-
-### Production config — deliver it, do not leave the service on stdout
-
-The first wiring pass exports to `stdout` so the gates can parse it. That is a debug
-setting, not a deployment. Before handing off, write a **production-ready config
-block** for the signals the user enabled, using the exporter they named in Phase 2:
-
-- `http`: full per-signal URLs (`http://<collector>:4318/v1/logs`, `/v1/traces`,
-  `/v1/metrics`).
-- `grpc`: one `host:port` (`<collector>:4317`).
-- fill `headers` if the collector needs auth, and repeat it for each signal
-- `log.pretty: false`, a real `log.level`
-- `metric.interval_seconds` and `enable_runtime_metrics` as agreed
-
-Write it into the service's config files (or a `configs/*.prod.*` variant the service
-already uses) and show the block in the hand-off. Keep the stdout block available as
-a commented-out local-development variant rather than deleting it.
-
-Gate: telemetry shows up in the collector, and `/metrics` responds if exposed.
-
-**Then re-run the Phase 4 and Phase 5 gates.** Both were proven with the stdout
-exporter, and switching the exporter is the one change that can silently break
-them: a wrong address drops every record, a `host:port` given to the HTTP exporter
-drops it with a connection error, and headers or TLS misconfiguration can return
-success while the collector discards the batch. Nothing after this point measures
-whether the wiring still works, so the checks have to happen now.
-
-If the collector has no query UI, point the service at the weaver listener from
-Phase 8 and read the spans from its JSON. Otherwise, re-run the verifier against a
-capture taken with the stdout exporter, which is the shape it parses:
+Gate: no `context.Background()` / `context.TODO()` left in non-`main` packages except
+shutdown paths (`references/context.md` has the grep), then one request end to end:
 
 ```bash
 python3 scripts/verify_trace.py /tmp/otel-run.log \
   --require-log --require-server-span --require-client-span
 ```
 
-**It parses the stdout exporters' JSON, not OTLP.** It looks for the stdouttrace
-shape (`SpanContext`, `Parent`, `SpanKind`) and the stdout log record (`TraceID`);
-a collector's OTLP/JSON export nests everything under `resourceSpans` →
-`scopeSpans` → `spans` with `traceId` in hex, and this script will report
-`spans=0`. So when the exporter has moved to the collector, either keep one
-throwaway run on the stdout exporter to drive this gate, or read the collector's
-own query UI and say in the hand-off that the gate was checked by eye there. Do
-not point it at a collector dump and treat the exit code as meaningful.
+Exit 0: a server and a client span share a trace, spans are linked, and a log carries
+the trace id. `shared_server_client_traces=0` means an outbound call dropped the ctx.
 
-If the collector has a query UI, use it; if not, point the service at a temporary
-OTLP receiver (the weaver listener from Phase 8 works) by giving it a throwaway config
-file with the exporter set to `grpc` and `remote_addr = 127.0.0.1:<port>`, and read the
-spans there. Do not add an env-var switch to the service just to do this.
+## Phase 6 — Production exporter
 
-Gate: the same assertions that passed in Phase 4 and Phase 5 still pass with the
-collector exporter.
+stdout is for the wiring gates, not a deployment. Write a **production config block**
+for the enabled signals with the Phase 2 exporter:
+
+- `http`: per-signal URLs `http://<collector>:4318/v1/{logs,traces,metrics}`
+- `grpc`: one `<collector>:4317` for every signal
+- `headers` per signal if the collector needs auth; `log.pretty: false`; a real level
+- put it in the service's config file (or its existing `*.prod.*` variant), keep the
+  stdout block as a commented local-development variant, and show it in the hand-off
+- say out loud that the exporters are plaintext even with `https://`
+- metrics always register a Prometheus reader: serve `/metrics` with
+  `promhttp.Handler()`, or tell the operator it is unused
+
+Gate: telemetry arrives at the collector, and `/metrics` answers if exposed.
+
+**Then re-prove Phases 4 and 5.** Switching exporters is the change that drops
+telemetry silently: a wrong address, a `host:port` given to the HTTP exporter, a
+collector that accepts and discards. `verify_trace.py` parses **stdout-exporter JSON
+only** — an OTLP/JSON collector dump nests spans under `resourceSpans` and reports
+`spans=0`. So either re-run the gates on a throwaway stdout config, or check in the
+collector's query UI, or point a throwaway config at a local OTLP receiver (the
+Phase 8 weaver listener works) — and say in the hand-off which one you used.
 
 ## Phase 7 — Build and vet
 
-Run, in the service module:
-
 ```bash
-go build ./...
-go vet ./...
+go build ./... && go vet ./...
 go test ./...          # if the service has tests
-go test -race ./...    # for services with concurrent handlers
+go test -race ./...    # services with concurrent handlers
 ```
 
-Gate: all green. Phase 8 measures behaviour, so it cannot substitute for this.
+Gate: all green. A staged run still re-runs the Phase 4/5 gate for signals that were
+`present` at the start — adding one signal must not have changed another.
 
 ## Phase 8 — Conformance check with weaver
 
-`weaver` is OpenTelemetry's semantic-convention toolchain: it listens as an OTLP
-receiver and compares every span, metric and log against the conventions registry.
-This is the measurement phase — run it, then write the report.
+Follow `references/conformance.md`: install (musl `.tar.xz`), run
+`scripts/weaver_check.sh` against a throwaway config, read the exit code, write the
+report from `templates/otel_conformance_report.md.tmpl`. If weaver cannot run, report
+it as not run with the reason. **Never write a conformance result you did not measure.**
 
-Read `references/conformance.md` for the install steps (the musl `.tar.xz`, not
-the glibc build), the harness invocation, the exit-code meanings, the report
-skeleton, and — importantly — what to do when weaver cannot run at all. A
-measurement that did not happen must be reported as not run, with the reason.
-Never write a clean conformance result you did not measure.
-
-Gate: `./otel-report/otel-conformance-report.md` exists, states honestly whether
-weaver ran, and the user has read the finding groups.
+Gate: `otel-report/otel-conformance-report.md` exists, says honestly whether weaver
+ran, and the user has read the finding groups.
 
 ## Phase 9 — Review what the code should change next
 
-Instrumenting the code as it is today is the right scope for the first pass (hard
-rule 8). It is still the integrator's job to notice where the existing structure made
-the instrumentation awkward, and to say so — as a **suggestion with a decision the
-user owns**, never as an unrequested refactor in this change.
+Note where the existing structure made instrumentation awkward, as **suggestions the
+user decides on** — never as a refactor in this change (hard rule 8). At minimum:
 
-Look for, at minimum:
+- many `http.Client` values built the same way → one shared client factory
+- `WithContext(ctx)` scattered across repository methods while a scoped helper exists
+- package-level `slog.Info` in request paths the migration could not give a `ctx`
+- repeated wiring: two `slog.SetDefault`, two `/metrics` handlers, two
+  `NewOtelProviders`
 
-- **Many `http.Client` values built the same way.** Nine clients that each do
-  `&http.Client{Timeout: x, Transport: bshttp.NewHttpClientOtelTransport(nil)}` should
-  share one constructor (one transport, one place to set proxy/retry/otel). Record it
-  as "one shared client factory" and ask.
-- **Per-call `WithContext(ctx)` scattered across hundreds of repo methods** while the
-  repo already has a `scoped(ctx, ...)` helper — say whether the helper should carry
-  the context once.
-- **Package-level `slog.Info` in request paths** that only the migration pass could
-  not give a `ctx` — list them and propose threading a context.
-- **Repeated observability wiring** (two places that call `slog.SetDefault`, two
-  `/metrics` handlers, a bridge installed twice on a second run).
+For each: the current shape, why instrumentation exposed it, the proposed change, its
+cost. Ask: now, follow-up, or not at all.
 
-For each, state: the current shape, why the instrumentation made it visible, the
-proposed change, and the cost (files touched, risk). Then ask whether to do it now,
-as a follow-up, or not at all. Do not do it silently in this change.
-
-Gate: the review list was shown to the user and each item has an answer.
+Gate: the user answered every item.
 
 ## Final hand-off
 
-Report:
-
-- modules and exact versions added, and the Go version validated against
-- files changed
-- config keys added (and confirm **no** env vars were added to business code)
-- which signals are enabled, with which **debug and production** exporter, and which
-  were declined in Phase 2
-- third-party clients: version, instrumented or not, and why
-- the ctx-propagation changes made, and any `context.Background()` left on purpose
-- the conformance report path, plus the three or four finding groups that matter most
-- the Phase 9 review list, with each item's answer
-- anything the collector or platform team must confirm
-- any place where the installed API differed from this skill
+- modules and exact versions added; the Go version validated on
+- the delta this run applied, per signal
+- files changed; config keys added or flipped — and confirm **no** env read was added
+- signals enabled with debug and production exporter; signals declined
+- third-party clients: version, instrumented or not, why
+- ctx changes, and any `context.Background()` kept on purpose
+- the conformance report path and the three or four finding groups that matter most
+- the Phase 9 list with answers
+- what the collector or platform team must confirm
+- any place the installed API differed from this skill
 
 ## References
 
 | File | Read it when |
 | --- | --- |
-| `references/context.md` | before Phase 5 — ctx conventions per layer, and the greps that prove them |
-| `references/versions.md` | choosing a ref, or the Go version check failed |
-| `references/config.md` | before Phase 3 — merge semantics, defaults, exporter/rotate fields |
-| `references/capability-matrix.md` | the service is on Go 1.23–1.26.9 |
-| `references/pitfalls.md` | before finishing; these are failure modes seen in practice |
-| `references/api-surface.md` | offline fallback when `go doc` is unavailable |
-| `templates/otel_config.go.tmpl` | Phase 3 — the service-side config struct and its mapping |
-| `templates/otel_config_test.go.tmpl` | Phase 3 — asserts the file values actually arrive |
-| `templates/otel_conformance_report.md.tmpl` | Phase 8 — the report skeleton |
-| `scripts/detect.sh` | Phase 0 |
-| `scripts/weaver_check.sh` | Phase 8 — start weaver, run the service, produce the report |
-| `scripts/conformance_report.py` | Phase 8 — regenerate the Markdown from `live_check.json` |
-| `example/server` + `example/client` | the reference end state: a paired HTTP+gRPC server and client, the shared `example/otelconf` schema, and `example/e2e` asserting the traces connect |
+| `references/versions.md` | Phase 1 — every ref and version pin |
+| `references/capability-matrix.md` | the service is on `@go-1.23` |
+| `references/config.md` | Phase 3 — merge semantics, defaults, every field |
+| `references/context.md` | before Phase 5 — ctx per layer, and the grep |
+| `references/migration.md` | Phases 4–5 — log call sites, request headers, metrics |
+| `references/conformance.md` | Phase 8 |
+| `references/pitfalls.md` | before the hand-off — the silent-failure checklist |
+| `references/api-surface.md` | only when neither `go doc` nor the module source is readable |
+| `recipes/*.md` | Phase 5, one per detected boundary; `recipes/logging.md` for bridge internals |
+| `templates/otel_config.go.tmpl` + `_test.go.tmpl` | Phase 3 — the settings type, mapping, and the test that the values arrive |
+| `templates/otel_conformance_report.md.tmpl` | Phase 8 |
+| `scripts/detect.sh` · `verify_trace.py` · `weaver_check.sh` · `conformance_report.py` | Phase 0 · 4–6 · 8 · 8 |
+| `example/server` + `example/client` + `example/e2e` | the reference end state, with an e2e test asserting the traces connect |

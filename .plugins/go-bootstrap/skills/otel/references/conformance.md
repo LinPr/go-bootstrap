@@ -33,9 +33,7 @@ readiness, run the service against it, stop, convert to Markdown:
 bash scripts/weaver_check.sh -c '<command that starts the service>' -o ./otel-report
 ```
 
-It exports **nothing** to the service. A real service must not read
-`BS_OTEL_ENDPOINT` / `OTEL_EXPORTER_OTLP_*` (see hard rule 9 in SKILL.md): the
-default integration keeps exporters in the config file. So the `-c` command must
+It exports **nothing** to the service (hard rule 9), so the `-c` command must
 point the service at a **throwaway config** whose observability block uses
 `exporter = "grpc"` and `remote_addr = "127.0.0.1:<port>"` for all three signals.
 Generate it for the run. A `sed` that rewrites existing keys is fragile — the key may
@@ -65,8 +63,9 @@ bash scripts/weaver_check.sh -c "MYAPP -config $cfg" -o ./otel-report
 Adapt the key names to the service's own schema; the point is a copy with the
 exporter set to `grpc` and the endpoint pointing at the harness port.
 
-If the service reads neither, it keeps its file's exporters, exports to stdout, and
-the harness correctly reports that it measured nothing. Pass `-d` to change the
+If the `-c` command does not pass the throwaway config, the service keeps its own
+exporters, sends weaver nothing, and the harness correctly reports that it measured
+nothing. Pass `-d` to change the
 inactivity timeout, `-p` to move the OTLP port (the admin port follows at `-p + 3`).
 
 Exit status: `0` report produced, `1` the harness failed **or the service exited
@@ -140,6 +139,10 @@ JSON; the template covers the scope, versions and triage a script cannot know.
 
 Fill in by hand:
 
+- **this run's delta**: for each signal, the `signal_*` state at start
+  (`absent`/`partial`/`present`) and what this run did (installed / finished /
+  verify-only). A staged integration is normal; recording the delta keeps a later run
+  from redoing work and from claiming credit for what an earlier run did.
 - which signals and clients were **in scope** (from Phase 2), so an out-of-scope
   signal is not read as a defect
 - the **library table**: every third-party client, its version, and whether it was

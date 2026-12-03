@@ -53,6 +53,13 @@ Two corollaries worth writing into the plan:
 - A `context.WithValue` chain must not carry a `*gorm.DB`, a client or a logger. The
   context carries span and baggage, nothing else.
 
-Gate: before Phase 5 code is written, grep the diff for `context.Background` /
-`context.TODO` inside non-`main` packages and confirm each remaining one is a
-shutdown path.
+### The grep (Phase 5 gate)
+
+```bash
+grep -rn --include='*.go' --exclude='*_test.go' -E 'context\.(Background|TODO)\(\)' . \
+  | grep -v '/main.go:'
+```
+
+Every remaining hit must be a shutdown path written as
+`context.WithoutCancel(ctx)` plus a timeout, or code with no request at all
+(startup, a background worker's root). List the ones you kept in the hand-off.
