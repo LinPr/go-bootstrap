@@ -140,6 +140,31 @@ Why each is acceptable:
 except `go.mod`, `go.sum` and `README.md` (a dependency table), and
 `example/taskpool/` is absent. Do not add Go 1.24+ syntax to make it match.
 
+## Never cherry-pick between the two branches
+
+Port a change to the other branch by hand. Do not use `git cherry-pick`, and do
+not use `git merge` either, for the same reasons:
+
+- The commits do not contain the same files. `main` carries `.plugins/`,
+  `.claude-plugin/`, `gin/` and `example/taskpool/`; `go-1.23` has none of
+  them, so a pick drags in content that has no place on that branch.
+- A pick applies the recorded patch, not the intent. Where a dependency pin
+  forces a different call shape (see
+  [Version-forced differences from `main`](#version-forced-differences-from-main)),
+  the patch either fails to apply or, worse, applies and does not compile.
+- It bypasses review of what actually lands, which is the only thing that keeps
+  the two branches behaviourally identical while their call shapes differ.
+
+What to do instead: read the commit (`git show <sha> -- path`), decide which
+hunks belong on the target branch, and re-apply them by hand with the target
+branch's own conventions — behaviour is copied, call shape is not. If a hunk
+does not belong, say so rather than silently porting it. Commit on the target
+branch with its own message.
+
+`AGENTS.md` itself is the exception that proves the rule: it must stay
+byte-identical on both branches, so an edit to it is made twice, verbatim, and
+`git diff origin/main:AGENTS.md AGENTS.md` must be empty afterwards.
+
 ## Commits
 
 Conventional Commits with a module scope: `fix(otel): ...`, `docs(gin): ...`.
