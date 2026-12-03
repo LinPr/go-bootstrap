@@ -1,6 +1,6 @@
 module github.com/LinPr/go-bootstrap/resty
 
-go 1.26.10
+go 1.27.1
 
 require (
 	go.opentelemetry.io/otel v1.47.0
