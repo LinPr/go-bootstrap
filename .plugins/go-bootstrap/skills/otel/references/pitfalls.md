@@ -67,8 +67,9 @@ has to be read once per integration.
 - [ ] **No client plugin emits metrics the user declined** — check what each
   instrumentation registers on the global meter. → SKILL.md Phase 2 risks
 - [ ] **No metric renamed without written approval.** → `migration.md`
-- [ ] **The Prometheus reader is accounted for** — it is always registered; one owner of
-  `/metrics`; the `Unregister` calls and `NoTranslation` stay. → `config.md` "Metric settings"
+- [ ] **The Prometheus reader is accounted for** — registered iff `metric.enable`
+  is true; it has no switch of its own; one owner of `/metrics`; the `Unregister`
+  calls and `NoTranslation` stay. → `config.md` "Metric settings"
 - [ ] **HTTP exporter got a full URL, gRPC got `host:port`**, and nobody was told it is
   encrypted. → `config.md` "Address formats"
 - [ ] **The service does not ship on stdout** — a production block was written.

@@ -36,6 +36,10 @@ after that. **Every run plans and writes only the delta** (Phase 0).
 4. **Never trust remembered signatures.** Check the installed API with `go doc` after
    the Phase 1 `go get`, or read the source at the `Dir` Phase 1 printed before that.
    If it disagrees with this skill, the installed code wins — say so in the hand-off.
+   This applies to behaviour, not just signatures: an `Enable` flag that gates an
+   `init*` function makes every side effect of that function conditional, so a
+   description that says a resource is "always" created or registered is wrong
+   whenever the flag can be false. Read the guard before repeating the word "always".
 5. **Alias every import** — the package names collide with upstream ones:
    `bsotel`, `bshttp`, `bsgrpc`, `bsgin`, `bsresty`, `bslogbaggage`.
 6. **`ctx` is the trace.** Every span and trace-linked log comes from the context
@@ -446,8 +450,10 @@ for the enabled signals with the Phase 2 exporter:
 - put it in the service's config file (or its existing `*.prod.*` variant), keep the
   stdout block as a commented local-development variant, and show it in the hand-off
 - say out loud that the exporters are plaintext even with `https://`
-- metrics always register a Prometheus reader: serve `/metrics` with
-  `promhttp.Handler()`, or tell the operator it is unused
+- metrics register a Prometheus reader **whenever `metric.enable` is true** — the
+  reader has no `enable` of its own and no `exporter` value turns it off, so
+  `enable: false` is the only way to have no `/metrics` at all. With metrics on,
+  serve `/metrics` with `promhttp.Handler()`, or tell the operator it is unused
 
 Gate: telemetry arrives at the collector, and `/metrics` answers if exposed.
 

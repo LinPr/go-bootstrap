@@ -137,8 +137,10 @@ Rotation is done by lumberjack. `Pretty` does not indent file output.
 | `EnableRuntimeMetrics` | bool | Go runtime metrics |
 | `CardinalityLimit` | int | max label combinations per instrument |
 
-A Prometheus reader is **always** registered in addition to the configured exporter,
-with `otlptranslator.NoTranslation` so metric names are exported verbatim. The service
+A Prometheus reader is registered in addition to the configured exporter **whenever
+`Enable` is true**. It has no switch of its own: `Enable: false` is the only way to
+avoid registering it, and no `Exporter` value removes it. It is built with
+`otlptranslator.NoTranslation` so metric names are exported verbatim. The service
 is responsible for serving `/metrics`.
 
 Instrument names stay verbatim (`go.memory.used`) inside the registry; they are only
@@ -147,7 +149,8 @@ Prometheus 3.x does by default. `promhttp.HandlerOpts` cannot change that per ha
 — it is driven by the `escaping=` parameter of the request's `Accept` / `Content-Type`.
 
 Initialization also calls `client_prometheus.Unregister` on
-`collectors.NewGoCollector()` and `collectors.NewProcessCollector(...)`. `client_golang`
+`collectors.NewGoCollector()` and `collectors.NewProcessCollector(...)` — inside the
+same `Enable`-gated function, so it runs only when metrics are on. `client_golang`
 registers those lazily on the first gather, so without the unregistration `/metrics`
 would expose `go_memstats_*` and `process_*` beside the OTel runtime metrics
 (`go.memory.used`, `go.goroutine.count`, …). Do not remove those calls — the duplicate

@@ -168,10 +168,12 @@ measurement being correct, not a defect to fix.
 
 Two practical notes when adding OTel instruments:
 
-- the Prometheus reader is registered by `NewOtelProviders` even when
-  `Metric.Enable` is false and even when the exporter is stdout. If the service
-  also runs `client_golang`, only one of them should own `/metrics`; decide which
-  and say so.
+- the Prometheus reader is registered by `NewOtelProviders` only when
+  `Metric.Enable` is true — `Enable: false` returns before any reader is built, so
+  nothing is registered and no `/metrics` exists. On a service that already runs
+  `client_golang`, leaving metrics off is therefore a clean way to avoid the
+  two-registry problem; with metrics on, only one of them should own `/metrics` —
+  decide which and say so.
 - a metric created through `otel.Meter` appears in both the Prometheus endpoint and
   the OTLP exporter, so a half-migrated service can ship both names for one value
   during the transition.
