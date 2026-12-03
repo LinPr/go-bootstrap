@@ -67,12 +67,6 @@ type LogSettings struct {
 	Pretty              bool
 	AttributeCountLimit int
 	Rotate              RotateSettings
-
-	// BaggageMembers names the baggage keys copied onto every log record — the
-	// request id, tenant id or correlation id this service's gateway sets.
-	// Empty means no request headers are written into logs. Not part of
-	// bsotel.Config: InitLogging applies it after NewOtelProviders.
-	BaggageMembers []string
 }
 
 type RotateSettings struct {
@@ -163,20 +157,27 @@ func (s *Settings) ToOtel() *bsotel.Config {
 	return cfg
 }
 
+// LogBaggageMembers names the baggage keys copied onto every log record — the
+// request id, tenant id or correlation id this service's gateway sets. Edit this
+// literal when the headers change; it is deliberately not a Settings field and
+// not a config key, because the set is fixed for the service rather than chosen
+// per environment. Empty means no request headers are written into logs.
+var LogBaggageMembers = []string{"x-request-id"}
+
 // InitLogging applies the baggage wrapper to the slog bridge. Call it after
 // bsotel.NewOtelProviders: that function calls slog.SetDefault, so wrapping the
 // handler before it runs replaces the wrapper with the bare bridge.
 //
-// It is a no-op when no baggage members are configured — the wrapper is only
-// useful when the service named the request headers it wants on every record.
+// It is a no-op when LogBaggageMembers is empty — the wrapper is only useful
+// when the service named the request headers it wants on every record.
 func (s *Settings) InitLogging() {
-	if len(s.Log.BaggageMembers) == 0 || !s.Log.Enable {
+	if len(LogBaggageMembers) == 0 || !s.Log.Enable {
 		return
 	}
 	slog.SetDefault(slog.New(
 		bslogbaggage.NewBaggageHandler(
 			slog.Default().Handler(),
-			bslogbaggage.WithBaggageMembers(s.Log.BaggageMembers...),
+			bslogbaggage.WithBaggageMembers(LogBaggageMembers...),
 		),
 	))
 }

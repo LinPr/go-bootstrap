@@ -117,13 +117,20 @@ func TestInitLoggingIsNoOpWithoutMembers(t *testing.T) {
 	prev := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
+	// LogBaggageMembers is a package-level literal, so the test overrides it
+	// instead of setting a Settings field — that is the whole point of keeping
+	// it out of the config schema.
+	saved := LogBaggageMembers
+	t.Cleanup(func() { LogBaggageMembers = saved })
+
+	LogBaggageMembers = nil
 	s.InitLogging()
 	if slog.Default() != prev {
 		t.Error("InitLogging replaced the default logger with no members configured")
 	}
 
-	// Disabled logging is the same: nothing to wrap.
-	s.Log.BaggageMembers = []string{"x-request-id"}
+	// Disabled logging is the same: nothing to wrap, even with members set.
+	LogBaggageMembers = []string{"x-request-id"}
 	s.Log.Enable = false
 	s.InitLogging()
 	if slog.Default() != prev {

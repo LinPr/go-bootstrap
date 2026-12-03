@@ -14,8 +14,8 @@ import (
 
 router := gin.New()
 router.Use(
-    otelgin.Middleware("orders-api"),           // creates the server span
-    bsgin.WithOtelBaggageFromHeader(settings.Log.BaggageMembers...), // the Phase 2 list
+    otelgin.Middleware("orders-api"),                     // creates the server span
+    bsgin.WithOtelBaggageFromHeader(logBaggageMembers...), // the Phase 2 answer, a literal
 )
 ```
 

@@ -79,8 +79,14 @@ entirely on the service's gateway: one team has `X-Ucloud-Request-Uuid`, another
 
 Then:
 
-- put the answer in the config as a list (`log.baggage_members`), not as a literal
-  in the code, so it can change per environment
+- **write the answer as a literal in the code**, at the one `WithBaggageMembers`
+  call site. Do not add a `baggage_members` config key, and do not add a field to
+  the service's settings struct: which request ids belong on a log record is fixed
+  per service, decided once when the gateway's header names are known, and it does
+  not vary by environment. A configurable list would let staging and production log
+  different identifiers with nothing to catch the drift, and it would invent schema
+  `bsotel.Config` does not have. If the service later needs it per environment,
+  that is a Phase 9 suggestion for the user to accept, not something to add silently
 - wire nothing when the list is empty — skip the handler entirely rather than
   wrapping with zero members
 - remember the prerequisite: the keys must already be **baggage**. `gin` and gRPC
@@ -89,21 +95,32 @@ Then:
   itself
 - the handler wraps the slog handler **after** `NewOtelProviders`, which calls
   `slog.SetDefault`; wrapping first is silently replaced
+- the members become **log record attributes** (`record.AddAttrs`), never resource
+  attributes. They are per-request values, so on the resource they would make it
+  unique per export batch and a backend that indexes resources would create one entry
+  per request. Do not reach for `ResourceAttributes` when a member is missing from the
+  output — that is a producer-side bug
 
 ```go
-if len(settings.Log.BaggageMembers) > 0 {
+// The keys this service's gateway sets. Fixed, reviewed with the code, not config.
+var logBaggageMembers = []string{"x-request-id"}
+
+func initLogging() {
+    if len(logBaggageMembers) == 0 {
+        return
+    }
     slog.SetDefault(slog.New(
         slogbaggage.NewBaggageHandler(
             slog.Default().Handler(),
-            slogbaggage.WithBaggageMembers(settings.Log.BaggageMembers...),
+            slogbaggage.WithBaggageMembers(logBaggageMembers...),
         ),
     ))
 }
 ```
 
-`templates/otel_config.go.tmpl` takes this one step further and exposes it as
-`Settings.InitLogging()`, so the wrapper is part of the generated code instead of
-something to remember. Call it after `bsotel.NewOtelProviders`.
+Call it after `bsotel.NewOtelProviders`, which calls `slog.SetDefault`; wrapping before
+that is silently replaced. `templates/otel_config.go.tmpl` shows the same shape with
+the slice as a package-level var.
 
 Gate: the `verify_trace.py --require-log` step above, plus one record showing a
 configured member. If members were set but none appears, the header never reached

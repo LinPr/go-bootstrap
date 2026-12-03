@@ -15,11 +15,11 @@ server := grpc.NewServer(
     grpc.StatsHandler(otelgrpc.NewServerHandler()),                 // spans
     grpc.StatsHandler(bsgrpc.NewServerMessageSizeStatsHandler()),   // payload size metrics
     grpc.ChainUnaryInterceptor(
-        bsgrpc.UnaryServerBaggageInterceptor(settings.Log.BaggageMembers...), // the Phase 2 list
+        bsgrpc.UnaryServerBaggageInterceptor(logBaggageMembers...), // the Phase 2 answer, a literal
         bsgrpc.UnaryServerLoggingInterceptor(),
     ),
     grpc.ChainStreamInterceptor(
-        bsgrpc.StreamServerBaggageInterceptor(settings.Log.BaggageMembers...),
+        bsgrpc.StreamServerBaggageInterceptor(logBaggageMembers...),
         bsgrpc.StreamServerLoggingInterceptor(),
     ),
 )

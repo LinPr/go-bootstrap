@@ -160,6 +160,14 @@ configured here win. Values pass through `kv.FromNameValue`, which maps `bool`, 
 and float types to typed attributes, `uint`/`uint64` to decimal strings, and everything
 else through `fmt.Sprint`.
 
+**Resource attributes must be constant and low-cardinality.** The resource describes the
+process — service name, version, deployment environment, region — and is emitted once
+per export batch, so backends routinely index it as an entity. Anything that varies per
+request (request id, user id, tenant id, trace id, baggage members) belongs on the
+**log record**, not here: as a resource attribute it would make the resource unique per
+batch, and an indexing backend would grow one entity per request. `slogbaggage` already
+puts its members where they belong via `record.AddAttrs`; do not relocate them.
+
 ```go
 cfg := bsotel.DefaultConfig()
 cfg.ServiceName = "orders-api"

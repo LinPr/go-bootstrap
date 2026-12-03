@@ -194,6 +194,8 @@ recommendation goes in that option's description.
 - **Go directive** — only when it must change; name the current value.
 - **Request headers on logs** — which headers (request id, tenant id, correlation id)
   go onto every record. Never guess: the name depends on the gateway. Empty is valid.
+  The answer becomes a **literal in the code** (the `WithBaggageMembers(...)` call
+  site), never a config key — see "Baggage is code, not configuration" below.
 - **Instrumentation depth** — multi-select, one option per boundary with a recipe
   (`server span`, each outbound client family, redis, kafka, mongo).
 - **Clients without a recipe** (sqlx, sarama, ...) — one question per client. Offer every
@@ -208,6 +210,35 @@ recommendation goes in that option's description.
 
 Count the log call sites to convert when the service is not on `slog.XxxContext`; it
 is usually the largest part of the diff.
+
+### Baggage is code, not configuration
+
+The set of baggage keys written onto log records is **fixed per service**: it is decided
+once, when the service's gateway and header names are known, and it does not vary by
+environment. Hard-code it at the single `WithBaggageMembers(...)` call site instead of
+exposing a `baggage_members` setting:
+
+- it is not a `bsotel.Config` field, so a config key for it would invent schema the
+  library does not own — the exact mistake the schema section above forbids
+- an environment-varying list invites production to differ from staging on which
+  request ids appear in logs, and nothing validates that the names still match the
+  gateway
+- whether baggage is propagated over HTTP/gRPC at all is also a fixed property of the
+  boundary middlewares (`bsgin`, `bsgrpc`, `bsresty`), not a runtime toggle
+
+**It goes on the log record, never on the resource.** `slogbaggage` calls
+`record.AddAttrs`, which is the only correct place for it. Baggage values are
+per-request — a request id, a user id, a tenant id — and that is unbounded, so a
+resource attribute would put a different `resource` on every export batch. Backends that
+index resource attributes (most do, because a resource is supposed to be low-cardinality
+and constant for the process lifetime) would then create one series or index entry per
+request. Never move these values into `Config.ResourceAttributes`, and never work around
+a missing attribute by stuffing it into `ServiceName`, `ServiceVersion` or a resource
+key. If a record does not carry the member, the fix is on the producer side — the header
+never reached baggage — not a relocation to the resource.
+
+So: ask the Phase 2 question, then write the answer as a literal. Do not add a field to
+the service's config struct for it, and do not add one to `bsotel.Config`.
 
 ### The plan
 
@@ -302,8 +333,17 @@ observability:
     exporter: http                    # also file | file_json | file_otlp_json
     remote_addr: http://collector:4318/v1/logs
     level: info                       # debug | info | warn | error
-    baggage_members: [x-request-id]   # the Phase 2 answer; empty = none
 ```
+
+**Every key above is a field of `bsotel.Config`, and the list is closed.** If the
+library has no field for something, it is a code decision — not a new config key in the
+service's file. Do not widen the schema with invented switches.
+
+When the integration genuinely needs a value the library does not model, **finish the
+integration first** and raise the extra field as a **Phase 9 suggestion**; the user
+decides whether the codebase takes a new setting. Never add one silently, and never
+route a fixed per-service behaviour through configuration just because it happens to be
+a list — see "Baggage is code, not configuration" under Questions.
 
 - one `enable` per signal, so a declined signal is off on purpose
 - `Validate()` rejects an empty `service_name`, an unknown `exporter`, and any `logger`
