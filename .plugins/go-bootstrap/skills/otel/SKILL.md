@@ -31,6 +31,67 @@ names — `docs/` or `doc/`, whichever the service already has — and appends b
 else it creates is scratch and is deleted before the hand-off. "Run artifacts" has the
 resolution snippet, the ignore rule and the cleanup list.
 
+## Phase −1 — Run the newest version of this skill
+
+Before anything else, check whether the skill you are reading is stale. A plugin
+install is a **copy** under `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/`,
+pinned at a git commit; the copy you are executing was snapshotted when it was
+installed and never updates itself. An old copy is not a partial version of this one —
+it is a different set of rules. A copy taken three commits ago can still tell you to
+write the plan to the repository root, or carry no artifact section at all, and you
+will follow it faithfully because it looks like the skill.
+
+```bash
+claude plugin marketplace update go-bootstrap
+claude plugin update go-bootstrap@go-bootstrap
+```
+
+`version` is a commit sha (`5b6999322bc7`), not a semver, so compare it against the
+marketplace checkout instead of trusting a number:
+
+```bash
+CURRENT=$(git -C ~/.claude/plugins/marketplaces/go-bootstrap rev-parse --short=12 HEAD)
+INSTALLED=$(claude plugin list --json | python3 -c 'import json,sys
+ps=[p for p in json.load(sys.stdin) if p["id"].startswith("go-bootstrap@")]
+print(ps[0]["version"] if ps else "")')
+echo "installed=$INSTALLED marketplace=$CURRENT"
+```
+
+If they differ, you are on an old skill. `update` prints "Restart to apply changes",
+and that is literal: the text already loaded into this conversation does not change.
+**Say so and stop** — do not finish an integration on the copy you are holding. Tell
+the user to restart and run the skill again; the work so far (detection, the plan)
+stays valid because Phase 0 reads the service, not this file.
+
+If the commands fail — no network, marketplace not configured, the plugin installed
+from a path rather than the marketplace — report what failed and continue. This skill
+is still the best text available, but the hand-off must say the version was not
+verified. Never pass `-y` to `update` to get past a prompt: a prompt means the
+marketplace is asking you to accept something new, and that is a decision for the user.
+
+### Delete the old version directories
+
+`update` installs the new sha **next to** the old one rather than replacing it, so the
+stale copy stays on disk and a later session can load it again. Remove the ones that
+are neither current nor in use — print first, delete second:
+
+```bash
+CURRENT=$(git -C ~/.claude/plugins/marketplaces/go-bootstrap rev-parse --short=12 HEAD)
+for d in ~/.claude/plugins/cache/go-bootstrap/go-bootstrap/*/; do
+  [ "$(basename "$d")" = "$CURRENT" ] && continue
+  if [ -d "$d/.in_use" ]; then echo "keep (in use by a live session): $d"; continue; fi
+  echo "stale: $d"
+done
+```
+
+Then delete exactly the paths printed as `stale`. Two rules, both load-bearing:
+
+- **A `.in_use` directory belongs to a session that still has that version loaded** —
+  possibly this one. Deleting it takes the skill file out from under a running
+  process. Skip it; the next session's sweep reaps it.
+- **Never `rm -rf` the plugin directory itself**, only version directories inside it.
+  Other plugins' caches are off limits entirely: this cleanup is for `go-bootstrap`.
+
 ## Hard rules
 
 1. **Detect before you download.** Run `scripts/detect.sh` first. Add no dependency
