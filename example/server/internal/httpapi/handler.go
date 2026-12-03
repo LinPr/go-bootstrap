@@ -52,14 +52,12 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := r.PathValue("id")
 
-	// The request id reaches this handler two ways: as a header, and as baggage
-	// when the caller injected it. Read whichever is present; the gRPC module
-	// promotes metadata to baggage on the server side, net/http has no such
-	// middleware, so this is the place to do it for HTTP.
-	requestID := r.Header.Get("x-request-id")
-	if requestID == "" {
-		requestID = baggage.FromContext(ctx).Member("x-request-id").Value()
-	}
+	// The request id reaches this handler as baggage. bshttp.WithBaggage, wrapped
+	// around the mux in main, promotes the named header on the server side — the
+	// HTTP counterpart of the gRPC baggage interceptor. Reading the propagated
+	// member is enough, and it also covers a caller that sent only the `baggage`
+	// header, which has no x-request-id header to fall back on.
+	requestID := baggage.FromContext(ctx).Member("x-request-id").Value()
 
 	slog.InfoContext(ctx, "http get order", "order", id, "request_id", requestID)
 

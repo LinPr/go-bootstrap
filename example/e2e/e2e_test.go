@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -181,6 +182,57 @@ func TestPairedExample(t *testing.T) {
 	serverOut := assertTraceConnected(t, "server", server)
 	assertSameTrace(t, clientOut, serverOut)
 	assertBaggageOnLogs(t, serverOut)
+}
+
+// TestHTTPBaggageFromHeader proves the server promotes a plain header into
+// baggage on the HTTP path, the way the gRPC interceptors already do.
+//
+// The request deliberately carries x-request-id and nothing else: no `baggage`
+// header and no traceparent. If the promotion were missing, the handler would
+// read an empty member and echo back an empty request_id, which is what the
+// assertion catches. Sending the header as well as the baggage header — as the
+// demo client does — would pass either way and prove nothing.
+func TestHTTPBaggageFromHeader(t *testing.T) {
+	root := exampleRoot(t)
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(testConfig), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	server := start(t, root, "./server", "-http", "127.0.0.1:0", "-grpc", "127.0.0.1:0", "-config", cfgPath)
+	httpAddr := server.waitForLine(t, regexp.MustCompile(`http_addr=(\S+)`), 90*time.Second)
+	server.waitForLine(t, regexp.MustCompile(`grpc_addr=(\S+)`), 30*time.Second)
+
+	req, err := http.NewRequest(http.MethodGet, "http://"+httpAddr+"/orders/1", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("x-request-id", "header-only-1")
+	if req.Header.Get("baggage") != "" {
+		t.Fatal("the request must not carry a baggage header")
+	}
+
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("http request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %s", resp.Status)
+	}
+
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+
+	// The handler echoes the member it read from the context. A value here means
+	// WithBaggage promoted the header; an empty one means it did not.
+	if got := out["request_id"]; got != "header-only-1" {
+		t.Fatalf("request_id = %v, want %q — the header was not promoted to baggage", got, "header-only-1")
+	}
 }
 
 // TestSQLRepository is the counterpart to the shipped config.yaml, which enables

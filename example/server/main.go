@@ -130,7 +130,7 @@ func run() error {
 	}
 	defer httpLis.Close()
 
-	httpServer := startHTTP(httpLis, httpapi.New(metrics, orders, services))
+	httpServer := startHTTP(httpLis, httpapi.New(metrics, orders, services), cfg.BaggageMembers())
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -181,15 +181,19 @@ func startGRPC(lis net.Listener, store order.Repository, metrics *order.Metrics,
 	return srv, nil
 }
 
-// startHTTP wraps the mux with the net/http instrumentation and serves it.
-// NewHttpServerOtelHandler creates the server span and extracts the incoming
-// propagator; the handler code only has to pass r.Context() along.
-func startHTTP(lis net.Listener, h *httpapi.Handler) *http.Server {
+// startHTTP wires the two layers this repository provides for HTTP, in the same
+// order the gRPC server uses: baggage promotion first, so the members are on the
+// context the otel handler and every log record see, then the net/http
+// instrumentation that creates the server span and extracts traceparent/baggage.
+func startHTTP(lis net.Listener, h *httpapi.Handler, baggageKeys []string) *http.Server {
 	mux := http.NewServeMux()
 	h.Register(mux)
 
 	srv := &http.Server{
-		Handler:           bshttp.NewHttpServerOtelHandler(mux, "example-http"),
+		Handler: bshttp.Chain(mux,
+			bshttp.WithBaggage(baggageKeys...),
+			bshttp.OtelMiddleware("example-http"),
+		),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {

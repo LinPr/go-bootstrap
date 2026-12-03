@@ -110,6 +110,16 @@ transport needs per-service wiring for it:
 - gRPC: `grpc.NewServerOtelHandler` and the client interceptor from `bsgrpc` do
   the same through `otelgrpc`.
 
+Promoting a plain header into baggage is the one thing each transport does need
+a helper for, and both helpers come from this repository rather than being
+written per service:
+
+- gRPC: `bsgrpc.UnaryServerBaggageInterceptor` and its stream counterpart read
+the named metadata keys.
+- HTTP: `bshttp.WithBaggage` reads the named request headers. `startHTTP` chains
+it in front of `bshttp.OtelMiddleware`, so the members are on the context before
+the server span is created and every log record in the request carries them.
+
 That is why the client can set `x-request-id` as request baggage and the server
 logs it on either path: the header becomes baggage in the server's context, and
 `slogbaggage` copies the configured members onto every record.
