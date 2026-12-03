@@ -7,12 +7,24 @@ query, transaction and migration becomes a span without touching the call sites.
 Pick the version against the service's gorm and OTel, then check the API:
 
 ```bash
-bash scripts/pick_version.sh gorm.io/plugin/opentelemetry gorm.io/gorm
+bash scripts/pick_version.sh gorm.io/plugin/opentelemetry/tracing gorm.io/gorm
 go doc gorm.io/plugin/opentelemetry/tracing
 ```
 
-`v0.1.16` declares `go 1.22`, gorm `v1.25.10` and otel `v1.35.0`, so one version fits
-both `@main` and `@go-1.23` services; `example/server` uses it on both branches.
+Pass the **package** (`.../tracing`), not the module: the transitive upgrade below only
+appears when the package is fetched.
+
+Every release declares `go 1.22` or lower, but that is not the whole story. Measured
+on a Go 1.23 service with gorm 1.25.12:
+
+| Plugin | Dialector it imports | Effect on the service |
+| --- | --- | --- |
+| `v0.1.15`, `v0.1.16` | `gorm.io/driver/clickhouse v0.7.0` | **raises gorm to v1.30.0** |
+| `v0.1.13`, `v0.1.14` | `gorm.io/driver/clickhouse v0.6.1` | gorm unchanged; pulls `github.com/ugorji/go v1.1.4` (below) |
+| `v0.1.12` and older | no clickhouse | gorm unchanged, but spans use semconv v1.10 (`db.statement`, `db.system`) |
+
+`pick_version.sh` simulates the `go get` and reports the upgrade, so it picks `v0.1.14`
+there and `v0.1.16` for a gorm 1.31 service.
 
 ## Install the plugin
 
@@ -57,8 +69,18 @@ if err := db.Use(tracing.NewPlugin(
 uses. Measured on `example/`: 18 new indirect requirements (`clickhouse-go/v2`,
 `pgx/v5`, `go-sql-driver/mysql`, the three `gorm.io/driver/*`, ...), and no existing
 requirement moved. Put that in the plan's risks; on most services it is a binary-size
-cost, not a conflict — but check that it does not upgrade a driver the service already
-pins (`pick_version.sh` reports only gorm and OTel).
+cost, not a conflict. `pick_version.sh` rejects a release that would move the go
+directive, any direct requirement or the OTel API.
+
+**`ambiguous import: github.com/ugorji/go/codec` with gin.** `v0.1.13`/`v0.1.14` reach
+`github.com/ugorji/go v1.1.4`, which still contains the `codec` package that gin
+imports from the separate `github.com/ugorji/go/codec` module. A gin service then fails
+`go mod tidy` and `go build`. Measured fix, which leaves gorm and codec where they are:
+
+```bash
+go get github.com/ugorji/go@v1.2.14   # v1.2.x no longer contains codec/
+go mod tidy
+```
 
 ## Pass the context
 

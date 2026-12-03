@@ -51,7 +51,8 @@ has to be read once per integration.
 - [ ] **gorm gets `WithContext(ctx)` per call**, never a stored `Session{Context}`.
   → `context.md` "gorm"
 - [ ] **gorm's plugin has `WithoutMetrics()`** unless the user wants the
-  `go.sql.connections_*` gauges. → `recipes/gorm.md`
+  `go.sql.connections_*` gauges, and did not raise gorm (v0.1.15+ does on gorm 1.25).
+  → `recipes/gorm.md`
 - [ ] **No third-party wrapper was chosen** where the library publishes its own
   instrumentation or OTel contrib has one. → SKILL.md Phase 0
 - [ ] **Kafka per-record work uses `record.Context`**, and the consumer has

@@ -159,8 +159,10 @@ the constraints:
 bash scripts/pick_version.sh github.com/twmb/franz-go/plugin/kotel github.com/twmb/franz-go
 ```
 
-`source=service` keeps the version already in `go.mod`; `source=compatible` is the
-newest release that upgrades neither the Go directive nor the client nor OTel;
+Pass the package the code imports (`gorm.io/plugin/opentelemetry/tracing`), not only
+the module. `source=service` keeps the version already in `go.mod`;
+`source=compatible` is the newest release whose simulated `go get` moves neither the
+Go directive, nor a direct requirement, nor OTel;
 `source=none` falls back to the `references/versions.md` pin, and the upgrade that pin
 implies goes into the plan's risks. The invocation for every library is in
 `references/versions.md`.
