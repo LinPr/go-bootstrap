@@ -106,7 +106,7 @@ Pins that cause the divergence:
 | `google.golang.org/grpc` | v1.85.0 | v1.75.0 |
 | `redis/go-redis/v9` | v9.23.0 | v9.18.0 |
 | `twmb/franz-go` / `kotel` | v1.22.3 / v1.7.1 | v1.18.1 / v1.6.0 |
-| `gorm.io/plugin/opentelemetry` / `gorm` | v0.1.16 / v1.31.2 | v0.1.16 / v1.25.12 |
+| `gorm.io/plugin/opentelemetry` / `gorm` | v0.1.16 / v1.31.2 | v0.1.14 / v1.25.12 |
 
 What those pins force:
 
@@ -118,6 +118,7 @@ What those pins force:
 | `otel/filelog/transform/record_json.go` | `WalkAttributes(func(kv api.KeyValue, ...)` + local `logValueToAny` | `WalkAttributes(func(kv attribute.KeyValue, ...)` + `kv.Value.AsInterface()` | signature changed in sdk/log **v0.21.0** |
 | `otel/filelog/exporter.go` | local `ErrExporterShutdown` | `log.ErrExporterShutdown` | unexported until **v1.47.0** |
 | `otel/README.md` | no `escaping=` paragraph | documents `promhttp`'s `escaping` | unsupported by client_golang **v1.23.0** |
+| `go.work` | `replace github.com/ugorji/go => github.com/ugorji/go v1.2.14` | no replace | `gorm.io/plugin/opentelemetry` **v0.1.14** reaches `ugorji/go v1.1.4`; v0.1.15+ would raise gorm to v1.30.0 |
 
 Why each is acceptable:
 
@@ -129,6 +130,11 @@ Why each is acceptable:
 - **Attribute walk**: `log.Value` has no `AsInterface()`, hence `logValueToAny`.
 - **Shutdown sentinel**: kept under the local name so callers compile unchanged.
 - **`escaping=`**: a doc-only difference.
+- **`ugorji/go` replace**: `ugorji/go v1.1.4` still contains the `codec` package
+  that gin imports from the split-out `ugorji/go/codec` module, so the workspace
+  build fails with an ambiguous import. It cannot live in `example/go.mod`:
+  `go mod tidy` drops it, because the example imports no `codec`. Remove it only
+  together with moving the example off plugin v0.1.13/v0.1.14.
 
 `example/go.mod` follows the same pattern: the code is byte-identical to `main`
 except `go.mod`, `go.sum` and `README.md` (a dependency table), and
