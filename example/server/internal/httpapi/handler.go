@@ -15,8 +15,12 @@ import (
 )
 
 // Handler serves the HTTP surface of the demo service.
+//
+// It does not hold the repository on purpose: this example's HTTP layer owns no
+// data, it calls the gRPC API, so one request exercises both transports and the
+// trace spans both. A service whose HTTP handlers read the database directly
+// would hold the repository here and call it with r.Context().
 type Handler struct {
-	store   order.Repository
 	metrics *order.Metrics
 	// orders is the gRPC client. The HTTP handler calls it so one request
 	// exercises both transports and the trace spans both.
@@ -26,11 +30,10 @@ type Handler struct {
 	services []string
 }
 
-// New returns a Handler. store is the repository the gRPC service uses, so both
-// transports read the same data. orders may be nil, in which case records are
-// only looked up over the HTTP path.
-func New(store order.Repository, metrics *order.Metrics, orders api.OrderServiceClient, services []string) *Handler {
-	return &Handler{store: store, metrics: metrics, orders: orders, services: services}
+// New returns a Handler. orders must not be nil: the HTTP surface has no other
+// way to read an order.
+func New(metrics *order.Metrics, orders api.OrderServiceClient, services []string) *Handler {
+	return &Handler{metrics: metrics, orders: orders, services: services}
 }
 
 // Register mounts the routes on mux.

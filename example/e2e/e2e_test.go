@@ -174,14 +174,59 @@ func TestPairedExample(t *testing.T) {
 	client.waitForLine(t, regexp.MustCompile(`client=done`), 120*time.Second)
 	client.waitExit(t, 30*time.Second)
 
-	serverOut := server.out.String()
-	clientOut := client.out.String()
-
-	assertTraceConnected(t, "client", clientOut)
-	assertTraceConnected(t, "server", serverOut)
+	// The server is still running, so its span processor may not have exported
+	// the request's spans yet; assertTraceConnected polls for them.
+	clientOut := assertTraceConnected(t, "client", client)
+	serverOut := assertTraceConnected(t, "server", server)
 	assertSameTrace(t, clientOut, serverOut)
 	assertBaggageOnLogs(t, serverOut)
 }
+
+// TestSQLRepository is the counterpart to the shipped config.yaml, which enables
+// data.sql while the config above leaves it disabled.
+//
+// The server must be ready to serve without any seeding step: a store that opens
+// successfully but returns "record not found" on the request every reader tries
+// first is a bug the rest of the suite cannot see, because every other case runs
+// on the in-memory repository. Asserting on the client's exit status is enough —
+// callHTTP, callGRPC and watchOrders all fail on a non-OK response.
+func TestSQLRepository(t *testing.T) {
+	root := exampleRoot(t)
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(testConfig+sqlDataConfig), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	server := start(t, root, "./server", "-http", "127.0.0.1:0", "-grpc", "127.0.0.1:0", "-config", cfgPath)
+	httpAddr := server.waitForLine(t, regexp.MustCompile(`http_addr=(\S+)`), 90*time.Second)
+	grpcAddr := server.waitForLine(t, regexp.MustCompile(`grpc_addr=(\S+)`), 30*time.Second)
+
+	// The server logs the repository it selected. Asserting on "sql" rather than
+	// on "backing" alone catches a store that failed to open and fell back to
+	// memory, which would make the assertions below pass without touching sqlite.
+	waitForSubstring(t, server, `"backing"`, 30*time.Second)
+	if out := server.out.String(); !strings.Contains(out, `"Value":"sql"`) {
+		t.Fatalf("server did not select the sql repository\n%s", truncate(out))
+	}
+
+	client := start(t, root, "./client", "-http", httpAddr, "-grpc", grpcAddr, "-config", cfgPath)
+	client.waitForLine(t, regexp.MustCompile(`client=done`), 120*time.Second)
+	// A non-OK response makes every client call return an error, which makes the
+	// process exit non-zero; waitExit reports it together with the output.
+	client.waitExit(t, 30*time.Second)
+}
+
+// sqlDataConfig enables the sqlite store, matching config.yaml's data section.
+// The DSN names a shared in-memory database so the server's goroutines see the
+// same one.
+const sqlDataConfig = `
+data:
+  sql:
+    enable: true
+    driver: sqlite
+    dsn: "file::memory:?cache=shared"
+`
 
 // testConfig is stdout-only so both processes can be parsed from their output.
 const testConfig = `
@@ -240,16 +285,45 @@ func traceIDs(out string) (spans, logs map[string]int) {
 	return spans, logs
 }
 
-// assertTraceConnected fails when the output has no spans or no trace-linked
-// log record.
-func assertTraceConnected(t *testing.T, who, out string) {
+// assertTraceConnected waits for the captured output to contain both spans and
+// trace-linked log records, then returns that snapshot.
+//
+// It polls because the trace provider batches: this repo flushes at most once a
+// second, so a server that is still serving has not necessarily exported the
+// spans from the request under test when the client has already exited. A sleep
+// in the client would paper over that once; waiting on the actual output is what
+// makes the assertion stable wherever it is copied to.
+func assertTraceConnected(t *testing.T, who string, p *proc) string {
 	t.Helper()
-	spans, logs := traceIDs(out)
-	if len(spans) == 0 {
-		t.Fatalf("%s: no span carries a non-zero trace id\n%s", who, truncate(out))
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		out := p.out.String()
+		spans, logs := traceIDs(out)
+		if len(spans) > 0 && len(logs) > 0 {
+			return out
+		}
+		if time.Now().After(deadline) {
+			if len(spans) == 0 {
+				t.Fatalf("%s: no span carries a non-zero trace id\n%s", who, truncate(out))
+			}
+			t.Fatalf("%s: no log record carries a non-zero trace id\n%s", who, truncate(out))
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	if len(logs) == 0 {
-		t.Fatalf("%s: no log record carries a non-zero trace id\n%s", who, truncate(out))
+}
+
+// waitForSubstring blocks until the captured output contains substr.
+func waitForSubstring(t *testing.T, p *proc, substr string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if strings.Contains(p.out.String(), substr) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %q\n%s", substr, truncate(p.out.String()))
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

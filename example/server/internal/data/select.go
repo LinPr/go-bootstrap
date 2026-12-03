@@ -80,7 +80,7 @@ func Names(s *Stores) []string {
 // A real service picks one in main, not by probing: this helper exists so the
 // example serves whatever the configuration enabled without branching at every
 // handler.
-func Repository(s *Stores, metrics *order.Metrics) order.Repository {
+func Repository(s *Stores) order.Repository {
 	if s != nil {
 		if s.SQL != nil {
 			return s.SQL

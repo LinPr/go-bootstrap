@@ -53,7 +53,15 @@ func OpenSQL(ctx context.Context, dialector gorm.Dialector, dbName string) (*SQL
 	if err := db.WithContext(ctx).AutoMigrate(&order.Order{}); err != nil {
 		return nil, fmt.Errorf("data: migrate orders: %w", err)
 	}
-	return &SQLStore{db: db}, nil
+
+	store := &SQLStore{db: db}
+	// AutoMigrate creates the table but leaves it empty, and the example's first
+	// request reads order "1". Seeding here means Open returns a store that can
+	// already serve, which is what the README's curl relies on.
+	if err := store.Seed(ctx); err != nil {
+		return nil, err
+	}
+	return store, nil
 }
 
 // Get implements order.Repository. WithContext is what parents the span: the

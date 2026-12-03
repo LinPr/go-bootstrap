@@ -4,10 +4,12 @@ package grpcapi
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/LinPr/go-bootstrap/example/server/api"
 	"github.com/LinPr/go-bootstrap/example/server/internal/data"
 	"github.com/LinPr/go-bootstrap/example/server/internal/order"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/baggage"
 )
 
@@ -35,9 +37,9 @@ func New(store order.Repository, metrics *order.Metrics, stores *data.Stores) *S
 
 // GetOrder implements the unary call.
 func (s *Service) GetOrder(ctx context.Context, req *api.GetOrderRequest) (*api.GetOrderResponse, error) {
-	start := now()
+	start := time.Now()
 	ctx, span := order.StartSpan(ctx, "order.GetOrder",
-		attrString("order.id", req.GetId()))
+		attribute.String("order.id", req.GetId()))
 	defer span.End()
 
 	o, err := s.store.Get(ctx, req.GetId())
@@ -89,7 +91,7 @@ func (s *Service) pollCacheAndPublish(ctx context.Context, o order.Order) {
 // WatchOrders implements the server-streaming call.
 func (s *Service) WatchOrders(req *api.WatchOrdersRequest, stream api.OrderService_WatchOrdersServer) error {
 	ctx := stream.Context()
-	ctx, span := order.StartSpan(ctx, "order.WatchOrders", attrString("order.id", req.GetId()))
+	ctx, span := order.StartSpan(ctx, "order.WatchOrders", attribute.String("order.id", req.GetId()))
 	defer span.End()
 
 	count := int(req.GetCount())

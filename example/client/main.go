@@ -88,9 +88,10 @@ func run() error {
 		return fmt.Errorf("grpc stream: %w", err)
 	}
 
-	// Let the batch processors flush before shutdown; the e2e assertion reads
-	// these records from stdout.
-	time.Sleep(2 * time.Second)
+	// No sleep before exiting: the deferred providers.Shutdown force-flushes and
+	// closes every provider, so records produced above are exported by the time
+	// the process ends. A service that adds a sleep here is compensating for
+	// shutdown it forgot to defer.
 	fmt.Println("client=done")
 	return nil
 }
@@ -226,5 +227,3 @@ func withBaggage(ctx context.Context, key, value string) context.Context {
 	}
 	return baggage.ContextWithBaggage(ctx, bag)
 }
-
-var _ = bsotel.GetOtelProvider

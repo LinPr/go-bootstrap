@@ -98,7 +98,7 @@ func run() error {
 	}
 	defer stores.Close(context.WithoutCancel(ctx))
 
-	store := data.Repository(stores, metrics)
+	store := data.Repository(stores)
 	services := data.Names(stores)
 	slog.InfoContext(ctx, "repository selected",
 		"backing", data.Backend(stores), "data_stores", services)
@@ -130,7 +130,7 @@ func run() error {
 	}
 	defer httpLis.Close()
 
-	httpServer := startHTTP(httpLis, httpapi.New(store, metrics, orders, services))
+	httpServer := startHTTP(httpLis, httpapi.New(metrics, orders, services))
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -216,7 +216,3 @@ func newGRPCClient(target string) (*grpc.ClientConn, api.OrderServiceClient, err
 	}
 	return conn, api.NewOrderServiceClient(conn), nil
 }
-
-// ensure the OTel provider type is referenced so the import stays meaningful
-// when the example is trimmed.
-var _ = bsotel.GetOtelProvider
