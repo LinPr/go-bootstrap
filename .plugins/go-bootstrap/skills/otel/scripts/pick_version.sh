@@ -4,6 +4,7 @@
 # Usage (run in the service module):
 #   bash scripts/pick_version.sh <instrumentation-module> [<client-module> ...]
 #
+#   bash scripts/pick_version.sh gorm.io/plugin/opentelemetry gorm.io/gorm
 #   bash scripts/pick_version.sh github.com/twmb/franz-go/plugin/kotel github.com/twmb/franz-go
 #   bash scripts/pick_version.sh github.com/redis/go-redis/extra/redisotel/v9 github.com/redis/go-redis/v9
 #

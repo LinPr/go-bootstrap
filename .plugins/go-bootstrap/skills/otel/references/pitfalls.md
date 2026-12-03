@@ -48,8 +48,12 @@ has to be read once per integration.
 
 - [ ] **No `context.Background()`/`TODO()` below `main`** except shutdown paths.
   → `context.md` "The grep"
-- [ ] **gorm gets `WithContext(ctx)` per call**, never a stored `Session{Context}` —
-  true for whichever instrumentation the user chose. → `context.md` "gorm"
+- [ ] **gorm gets `WithContext(ctx)` per call**, never a stored `Session{Context}`.
+  → `context.md` "gorm"
+- [ ] **gorm's plugin has `WithoutMetrics()`** unless the user wants the
+  `go.sql.connections_*` gauges. → `recipes/gorm.md`
+- [ ] **No third-party wrapper was chosen** where the library publishes its own
+  instrumentation or OTel contrib has one. → SKILL.md Phase 0
 - [ ] **Kafka per-record work uses `record.Context`**, and the consumer has
   `ConsumeTopics` — otherwise no spans and no producer link. → `recipes/kafka-franz-go.md`
 - [ ] **mongo-driver is v1** — `otelmongo` does not compile against v2. → `versions.md`
@@ -59,8 +63,8 @@ has to be read once per integration.
 
 ## Metrics and export
 
-- [ ] **No client plugin emits metrics the user declined** — check what any
-  user-chosen instrumentation registers on the global meter. → SKILL.md Phase 2 risks
+- [ ] **No client plugin emits metrics the user declined** — check what each
+  instrumentation registers on the global meter. → SKILL.md Phase 2 risks
 - [ ] **No metric renamed without written approval.** → `migration.md`
 - [ ] **The Prometheus reader is accounted for** — it is always registered; one owner of
   `/metrics`; the `Unregister` calls and `NoTranslation` stay. → `config.md` "Metric settings"

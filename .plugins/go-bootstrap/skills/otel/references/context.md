@@ -55,8 +55,8 @@ Two corollaries worth writing into the plan:
 
 ### gorm
 
-Whatever instrumentation the user chose for gorm, it reads the context from the
-statement, so the same rules decide whether the spans are parented:
+gorm's `tracing` plugin (and any callback-based instrumentation) starts each span
+from the statement's context, so these rules decide whether the spans are parented:
 
 - every repository method takes `ctx` first and starts from the shared, context-free
   handle: `r.db.WithContext(ctx).First(&o, id)`;

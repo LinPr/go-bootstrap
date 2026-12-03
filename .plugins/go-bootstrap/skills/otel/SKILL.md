@@ -1,6 +1,6 @@
 ---
 name: otel
-description: Integrate OpenTelemetry into an existing Go service using the github.com/LinPr/go-bootstrap modules (logs, traces, metrics, plus net/http, gin, gRPC, resty, redis, Kafka and MongoDB instrumentation), then validate the emitted telemetry against the OpenTelemetry semantic conventions with weaver and write a conformance report. Use when the user asks to add tracing, structured logging or metrics, to correlate logs with traces, or says 埋点, 链路追踪, 接入 OpenTelemetry, 日志接入, otel 接入, otel 改造.
+description: Integrate OpenTelemetry into an existing Go service using the github.com/LinPr/go-bootstrap modules (logs, traces, metrics, plus net/http, gin, gRPC, resty, gorm, redis, Kafka and MongoDB instrumentation), then validate the emitted telemetry against the OpenTelemetry semantic conventions with weaver and write a conformance report. Use when the user asks to add tracing, structured logging or metrics, to correlate logs with traces, or says 埋点, 链路追踪, 接入 OpenTelemetry, 日志接入, otel 接入, otel 改造.
 when_to_use: The repo imports or should import github.com/LinPr/go-bootstrap/otel, or the user asks for one consistent OpenTelemetry setup across Go services, or asks to check whether emitted telemetry follows the OTel semantic conventions.
 ---
 
@@ -28,8 +28,8 @@ after that. **Every run plans and writes only the delta** (Phase 0).
 1. **Detect before you download.** Run `scripts/detect.sh` first. Add no dependency
    before you know the Go version, framework, logger and third-party clients.
 2. **Never `@latest`, never an unpinned version.** go-bootstrap modules: the
-   pseudo-version Go resolves for the ref. Instrumentation the service adds (redis,
-   kafka, mongo, gin, grpc): **the service's own versions first** —
+   pseudo-version Go resolves for the ref. Instrumentation the service adds (gorm,
+   redis, kafka, mongo, gin, grpc): **the service's own versions first** —
    `scripts/pick_version.sh` — and the `references/versions.md` pins only as fallback.
 3. **Never start from `Config{}`.** Its `Enable` fields are `false` and silently
    disable every signal. Start from `bsotel.DefaultConfig()`.
@@ -102,21 +102,31 @@ build cannot produce.
 
 Gate: the third-party library table is ready for Phase 2, with a recipe column:
 
-| `detect.sh` key | Library | Recipe |
-| --- | --- | --- |
-| `dep_redis` | `redis/go-redis/v9` | `recipes/redis.md` |
-| `dep_kafka` | `twmb/franz-go` | `recipes/kafka-franz-go.md` |
-| `dep_mongo` | `go.mongodb.org/mongo-driver` v1 | `recipes/mongo.md` |
-| `dep_mongo2` | mongo-driver v2 | **none** — the v1 monitor does not compile |
-| `dep_gorm`, `dep_sqlx`, `dep_pgx`, `dep_mysql`, `dep_kafka-sarama`, `dep_amqp`, `dep_elastic` | — | **none — the user decides** |
+| `detect.sh` key | Library | Instrumentation (published by) | Recipe |
+| --- | --- | --- | --- |
+| `dep_gorm` | `gorm.io/gorm` | `gorm.io/plugin/opentelemetry/tracing` (gorm) | `recipes/gorm.md` |
+| `dep_redis` | `redis/go-redis/v9` | `redis/go-redis/extra/redisotel/v9` (go-redis) | `recipes/redis.md` |
+| `dep_kafka` | `twmb/franz-go` | `twmb/franz-go/plugin/kotel` (franz-go) | `recipes/kafka-franz-go.md` |
+| `dep_mongo` | `go.mongodb.org/mongo-driver` v1 | `otelmongo` (OpenTelemetry contrib) | `recipes/mongo.md` |
+| `dep_mongo2` | mongo-driver v2 | — the v1 monitor does not compile | **none** |
+| `dep_sqlx`, `dep_pgx`, `dep_mysql`, `dep_kafka-sarama`, `dep_amqp`, `dep_elastic` | — | — | **none — the user decides** |
 
-A library without a recipe is **the user's decision**, not this skill's: this skill
-recommends only instrumentation published by OpenTelemetry or by the client library's
-own maintainers, because a third-party wrapper may stop being updated. Ask in Phase 2
-whether to leave the client uninstrumented, use an instrumentation package the team
-chooses and owns, or write a thin `otel.Tracer` wrapper — and name no package
-yourself. Without an answer, it stays uninstrumented and the report says so. The ctx
-rules still apply whatever they choose (`references/context.md`).
+**Which instrumentation to use, in order:**
+
+1. **The library's own official instrumentation**, published by its maintainers —
+   gorm's `tracing` plugin, go-redis's `redisotel`, franz-go's `kotel`. It tracks the
+   library's internals and is released with it.
+2. **OpenTelemetry's contrib package** when the library publishes none — `otelhttp`,
+   `otelgin`, `otelgrpc`, `otelmongo`.
+3. **Neither exists: the user decides.** Never pick a third-party wrapper (a personal
+   or vendor repository wrapping the library): its maintenance cannot be vouched for.
+   Ask in Phase 2 whether to leave the client uninstrumented, use a package the team
+   chooses and owns, or write a thin `otel.Tracer` wrapper — and name no package. No
+   answer means uninstrumented, and the report says so.
+
+The same order applies to any library not in this table: look for the library's own
+plugin first (its repository, its `extra/` or `plugin/` directory, its docs), then
+contrib. The ctx rules hold whatever is chosen (`references/context.md`).
 
 ## Phase 1 — Pick a ref and resolve it
 
@@ -172,10 +182,11 @@ a set. Never bundle independent choices into one option ("logs + traces").
   go onto every record. Never guess: the name depends on the gateway. Empty is valid.
 - **Instrumentation depth** — multi-select, one option per boundary with a recipe
   (`server span`, each outbound client family, redis, kafka, mongo).
-- **Clients without a recipe** (gorm, sqlx, ...) — one question per client: leave it
-  uninstrumented, use a package the team picks and maintains, or a thin
-  `otel.Tracer` wrapper. Do not suggest a package; if the user names one, record it
-  as theirs and confirm its API with `go doc` before using it.
+- **Clients without a recipe** (sqlx, sarama, ...) — one question per client. If the
+  library publishes its own instrumentation, offer that (name it and who publishes
+  it). Otherwise: leave it uninstrumented, a package the team picks and maintains, or
+  a thin `otel.Tracer` wrapper — and suggest no third-party package. Whatever the
+  user names, confirm its API with `go doc` before using it.
 - **Existing Prometheus metrics** (when `native_prometheus>0`) — may names change?
   A rename breaks dashboards and alerts, so it needs an explicit yes.
 - **Production exporter** per signal — `http` or `grpc`, and the collector address. If
@@ -348,11 +359,12 @@ Load the recipes that match Phase 0 **and** the approved table, only for boundar
 | gin | `recipes/gin.md` |
 | gRPC | `recipes/grpc.md` |
 | resty v3 | `recipes/resty.md` |
-| `dep_redis` / `dep_kafka` / `dep_mongo` imported | `recipes/redis.md` / `kafka-franz-go.md` / `mongo.md` |
+| `dep_gorm` / `dep_redis` / `dep_kafka` / `dep_mongo` imported | `recipes/gorm.md` / `redis.md` / `kafka-franz-go.md` / `mongo.md` |
 
 The modules are independent; do not invent glue between them. A client with no recipe
-(gorm, `sqlx`, raw `pgx`, `sarama`, `amqp`, Elasticsearch) gets exactly what the user
-chose in Phase 2, reported as team-chosen — or stays uninstrumented.
+(`sqlx`, raw `pgx`, `sarama`, `amqp`, Elasticsearch) gets its library's official
+instrumentation if one exists and the user approved it, otherwise exactly what the
+user chose in Phase 2, reported as team-chosen — or stays uninstrumented.
 
 **The service's own metrics** follow the Phase 2 decision; the four options and the
 rename checklist are in `references/migration.md`. When metrics are disabled, change
