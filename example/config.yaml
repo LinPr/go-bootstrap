@@ -36,12 +36,6 @@ observability:
     level: debug            # debug | info | warn | error
     pretty: false
     attribute_count_limit: 128
-    # Baggage members copied onto every log record. They are the request headers
-    # this service's gateway sets and that anything worth correlating logs to.
-    # Leave the list empty to write no request headers into logs.
-    baggage_members:
-      - x-request-id
-      - x-tenant-id
     rotate:                 # file exporters only
       filename: stdout
       max_mb: 1024

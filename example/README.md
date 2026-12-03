@@ -120,8 +120,12 @@ What the example deliberately does **not** do:
 - it reads no environment variable at all, `OTEL_EXPORTER_OTLP_*` included.
   Exporter endpoints live in `config.yaml`; the conformance check below points
   the binaries at its own file with `-config` instead
-- it does not hard-code which request headers reach the logs: `log.baggage_members`
-  in `config.yaml` decides, and the list is empty-safe
+- it does not read which request headers reach the logs from configuration: the set
+  is a literal in `otelconf.LogBaggageMembers`, because it is fixed for the service
+  and must not drift between staging and production. Those members land on each log
+  **record**, not on the resource — they vary per request, and a resource attribute
+  that changes per request would make every export batch its own entity in backends
+  that index resources
 - it does not rename metrics for conformance; the OTel names are used because this
   is a new service. A service with dashboards keeps its Prometheus names — see
   Phase 5 of the skill

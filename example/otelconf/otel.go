@@ -59,25 +59,35 @@ func (c *Config) ToOtel() *bsotel.Config {
 	return cfg
 }
 
+// LogBaggageMembers names the baggage keys copied onto every log record: the
+// request headers this service's gateway sets, and the ones worth having on a
+// log line. It is a literal rather than a config key on purpose — the set is
+// fixed for the service, and a per-environment list would let staging and
+// production log different identifiers with nothing to catch the drift.
+//
+// These become log-record attributes, never resource attributes: they vary per
+// request, and a resource that is unique per export batch breaks backends that
+// index it.
+var LogBaggageMembers = []string{"x-request-id"}
+
 // InitLogging applies the baggage wrapper to the slog bridge. Call it after
 // bsotel.NewOtelProviders: that function calls slog.SetDefault, so wrapping the
 // handler before it runs replaces the wrapper with the bare bridge.
 //
-// It is a no-op when no baggage members are configured — the wrapper is only
-// useful when the service named the request headers it wants on every record.
+// It is a no-op when LogBaggageMembers is empty — the wrapper is only useful
+// when the service named the request headers it wants on every record.
 func (c *Config) InitLogging() {
-	o := &c.Observability
-	if len(o.Log.BaggageMembers) == 0 || !o.Log.Enable {
+	if len(LogBaggageMembers) == 0 || !c.Observability.Log.Enable {
 		return
 	}
 	slog.SetDefault(slog.New(
 		slogbaggage.NewBaggageHandler(
 			slog.Default().Handler(),
-			slogbaggage.WithBaggageMembers(o.Log.BaggageMembers...),
+			slogbaggage.WithBaggageMembers(LogBaggageMembers...),
 		),
 	))
 }
 
-// BaggageMembers returns the configured members, for the transports that need
-// to promote headers into baggage themselves.
-func (c *Config) BaggageMembers() []string { return c.Observability.Log.BaggageMembers }
+// BaggageMembers returns the members, for the transports that need to promote
+// headers into baggage themselves. It is the same fixed slice, not configured.
+func (c *Config) BaggageMembers() []string { return LogBaggageMembers }
