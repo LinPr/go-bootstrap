@@ -106,7 +106,7 @@ Pins that cause the divergence:
 | `google.golang.org/grpc` | v1.85.0 | v1.75.0 |
 | `redis/go-redis/v9` | v9.23.0 | v9.18.0 |
 | `twmb/franz-go` / `kotel` | v1.22.3 / v1.7.1 | v1.18.1 / v1.6.0 |
-| `otelgorm` / `gorm` | v0.4.0 / v1.31.2 | v0.3.2 / v1.25.12 |
+| `gorm.io/plugin/opentelemetry` / `gorm` | v0.1.16 / v1.31.2 | v0.1.16 / v1.25.12 |
 
 What those pins force:
 
