@@ -195,7 +195,10 @@ echo "signal_log=$signal_log(providers=$providers ctx_calls=$log_ctx_calls plain
 # and bsgin's baggage middleware do not.
 tr_server=$(count_matches 'otelhttp\.NewHandler|OtelMiddleware\(|NewHttpServerOtelHandler|otelgin\.Middleware|otelgrpc\.NewServerHandler')
 tr_client=$(count_matches 'otelhttp\.NewTransport|NewHttpClientOtelTransport|WithOtelHttpTransport|WithOtelPropagationInjection|otelgrpc\.NewClientHandler')
-tr_db=$(count_matches 'otelgorm\.NewPlugin|redisotel\.Instrument|otelmongo\.NewMonitor|kotel\.NewKotel')
+# A gorm plugin is detected by shape, not by name: the skill recommends no gorm
+# package, so whatever the user chose (`db.Use(xxx.NewPlugin(...))` from any
+# tracing package) must still count as "already wired" on a re-run.
+tr_db=$(count_matches '\.Use\([[:alnum:]_]*(otel|tracing|trace)[[:alnum:]_]*\.NewPlugin|redisotel\.Instrument|otelmongo\.NewMonitor|kotel\.NewKotel')
 outbound=$(count_matches 'http\.NewRequest|http\.(Get|Post)\(|grpc\.(Dial|NewClient)\(|gorm\.Open\(|redis\.New(Client|ClusterClient)\(|mongo\.Connect\(|kgo\.NewClient\(')
 signal_trace=absent
 if [ "$tr_server" -gt 0 ] && { [ "$((tr_client + tr_db))" -gt 0 ] || [ "$outbound" -eq 0 ]; }; then
@@ -218,11 +221,6 @@ if [ "$m_meter" -gt 0 ] || { [ "$providers" -gt 0 ] && [ "$obs_metric_enable" = 
 fi
 echo "signal_metric=$signal_metric(otel_meters=$m_meter native_prometheus=$m_prom)"
 
-# otelgorm registers otelsql metrics unless told not to. When metrics are off,
-# that is telemetry the user declined.
-if [ "$obs_metric_enable" != "true" ] && [ "$(count_matches 'otelgorm\.NewPlugin')" -gt "$(count_matches 'WithoutMetrics\(\)')" ]; then
-  echo "warn_otelgorm_metrics=otelgorm.NewPlugin without WithoutMetrics() while metrics are not enabled"
-fi
 
 # --- Third-party clients -----------------------------------------------------
 # These are the libraries with a documented recipe. Each line is
@@ -276,7 +274,7 @@ grep -rqs 'otelgin' --include='*.go' . && inst="$inst otelgin"
 grep -rqs 'bsotel\|go-bootstrap/otel' --include='*.go' . && inst="$inst go-bootstrap"
 
 # Per-library instrumentation, so a second run shows what is already done.
-grep -rqs 'otelgorm\|otelsql' --include='*.go' . && inst="$inst otelgorm"
+grep -rqsE --include='*.go' '\.Use\([[:alnum:]_]*(otel|tracing|trace)[[:alnum:]_]*\.NewPlugin' . && inst="$inst gorm-plugin"
 grep -rqs 'redisotel' --include='*.go' . && inst="$inst redisotel"
 grep -rqs 'otelmongo' --include='*.go' . && inst="$inst otelmongo"
 grep -rqs 'kotel\|kotelkafka' --include='*.go' . && inst="$inst kotel"

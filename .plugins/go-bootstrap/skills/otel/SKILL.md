@@ -1,6 +1,6 @@
 ---
 name: otel
-description: Integrate OpenTelemetry into an existing Go service using the github.com/LinPr/go-bootstrap modules (logs, traces, metrics, plus net/http, gin, gRPC, resty, gorm, redis, Kafka and MongoDB instrumentation), then validate the emitted telemetry against the OpenTelemetry semantic conventions with weaver and write a conformance report. Use when the user asks to add tracing, structured logging or metrics, to correlate logs with traces, or says 埋点, 链路追踪, 接入 OpenTelemetry, 日志接入, otel 接入, otel 改造.
+description: Integrate OpenTelemetry into an existing Go service using the github.com/LinPr/go-bootstrap modules (logs, traces, metrics, plus net/http, gin, gRPC, resty, redis, Kafka and MongoDB instrumentation), then validate the emitted telemetry against the OpenTelemetry semantic conventions with weaver and write a conformance report. Use when the user asks to add tracing, structured logging or metrics, to correlate logs with traces, or says 埋点, 链路追踪, 接入 OpenTelemetry, 日志接入, otel 接入, otel 改造.
 when_to_use: The repo imports or should import github.com/LinPr/go-bootstrap/otel, or the user asks for one consistent OpenTelemetry setup across Go services, or asks to check whether emitted telemetry follows the OTel semantic conventions.
 ---
 
@@ -28,8 +28,8 @@ after that. **Every run plans and writes only the delta** (Phase 0).
 1. **Detect before you download.** Run `scripts/detect.sh` first. Add no dependency
    before you know the Go version, framework, logger and third-party clients.
 2. **Never `@latest`, never an unpinned version.** go-bootstrap modules: the
-   pseudo-version Go resolves for the ref. Instrumentation the service adds (gorm,
-   redis, kafka, mongo, gin, grpc): **the service's own versions first** —
+   pseudo-version Go resolves for the ref. Instrumentation the service adds (redis,
+   kafka, mongo, gin, grpc): **the service's own versions first** —
    `scripts/pick_version.sh` — and the `references/versions.md` pins only as fallback.
 3. **Never start from `Config{}`.** Its `Enable` fields are `false` and silently
    disable every signal. Start from `bsotel.DefaultConfig()`.
@@ -71,7 +71,6 @@ It prints `key=value` lines:
 | `signal_log` / `signal_trace` / `signal_metric` | the delta (below); the counts in parentheses are the evidence |
 | `observability_config`, `obs_<signal>_enable` | the existing config block and each signal's flag (`unset` = no key) |
 | `otel_providers_calls` | `NewOtelProviders` call sites — more than one per process is a defect |
-| `warn_otelgorm_metrics` | otelgorm will emit metrics the user has not enabled |
 | `http_clients_constructed`, `with_context_calls`, `slog_set_default_calls`, `metrics_handler_sites` | Phase 9 review only |
 
 Also open `go.mod`, the `main` package and the existing config loader.
@@ -90,7 +89,7 @@ Plan against the difference. `signal_metric=absent` with `native_prometheus>0` i
 
 - **Never install a boundary twice.** A second `otelhttp.NewHandler` double-counts
   every request; a second `slog.SetDefault` replaces the bridge and drops wrappers
-  installed after it; a second `otelgorm` plugin doubles the callbacks.
+  installed after it; a second database plugin registers its callbacks twice.
 - **Reuse pinned modules.** If `have_otel` is set, keep that version.
 - **Config is additive.** Add or flip only the keys the new signal needs; never reset
   another signal's `enable`.
@@ -105,15 +104,19 @@ Gate: the third-party library table is ready for Phase 2, with a recipe column:
 
 | `detect.sh` key | Library | Recipe |
 | --- | --- | --- |
-| `dep_gorm` | `gorm.io/gorm` | `recipes/gorm.md` |
 | `dep_redis` | `redis/go-redis/v9` | `recipes/redis.md` |
 | `dep_kafka` | `twmb/franz-go` | `recipes/kafka-franz-go.md` |
 | `dep_mongo` | `go.mongodb.org/mongo-driver` v1 | `recipes/mongo.md` |
 | `dep_mongo2` | mongo-driver v2 | **none** — the v1 monitor does not compile |
-| `dep_sqlx`, `dep_pgx`, `dep_mysql`, `dep_kafka-sarama`, `dep_amqp`, `dep_elastic` | — | **none** |
+| `dep_gorm`, `dep_sqlx`, `dep_pgx`, `dep_mysql`, `dep_kafka-sarama`, `dep_amqp`, `dep_elastic` | — | **none — the user decides** |
 
-Every `imported` row without a recipe needs the user's explicit approval, or it stays
-uninstrumented and the report says so.
+A library without a recipe is **the user's decision**, not this skill's: this skill
+recommends only instrumentation published by OpenTelemetry or by the client library's
+own maintainers, because a third-party wrapper may stop being updated. Ask in Phase 2
+whether to leave the client uninstrumented, use an instrumentation package the team
+chooses and owns, or write a thin `otel.Tracer` wrapper — and name no package
+yourself. Without an answer, it stays uninstrumented and the report says so. The ctx
+rules still apply whatever they choose (`references/context.md`).
 
 ## Phase 1 — Pick a ref and resolve it
 
@@ -143,7 +146,7 @@ dependencies — after the `go get` above, since the OTel version it brings in i
 the constraints:
 
 ```bash
-bash scripts/pick_version.sh github.com/uptrace/opentelemetry-go-extra/otelgorm gorm.io/gorm
+bash scripts/pick_version.sh github.com/twmb/franz-go/plugin/kotel github.com/twmb/franz-go
 ```
 
 `source=service` keeps the version already in `go.mod`; `source=compatible` is the
@@ -167,8 +170,12 @@ a set. Never bundle independent choices into one option ("logs + traces").
 - **Go directive** — only when it must change; name the current value.
 - **Request headers on logs** — which headers (request id, tenant id, correlation id)
   go onto every record. Never guess: the name depends on the gateway. Empty is valid.
-- **Instrumentation depth** — multi-select, one option per boundary (`server span`,
-  each outbound client family, `gorm`, ...).
+- **Instrumentation depth** — multi-select, one option per boundary with a recipe
+  (`server span`, each outbound client family, redis, kafka, mongo).
+- **Clients without a recipe** (gorm, sqlx, ...) — one question per client: leave it
+  uninstrumented, use a package the team picks and maintains, or a thin
+  `otel.Tracer` wrapper. Do not suggest a package; if the user names one, record it
+  as theirs and confirm its API with `go doc` before using it.
 - **Existing Prometheus metrics** (when `native_prometheus>0`) — may names change?
   A rename breaks dashboards and alerts, so it needs an explicit yes.
 - **Production exporter** per signal — `http` or `grpc`, and the collector address. If
@@ -202,8 +209,8 @@ Put a **风险** section in the plan and the summary. At least:
 - changing the `go` directive (the service's CI must produce that toolchain)
 - new dependencies and the transitive upgrades they drag in
 - ctx gaps: functions that need a `ctx` parameter, and how many callers change
-- instrumentation that emits more than asked (`otelgorm` metrics without
-  `WithoutMetrics()`)
+- instrumentation that emits more than asked (a client plugin that also registers
+  metrics when metrics were declined)
 - the stdout → collector switch, the change most likely to drop telemetry silently
 - dashboards and alerts affected by any metric rename
 
@@ -341,12 +348,11 @@ Load the recipes that match Phase 0 **and** the approved table, only for boundar
 | gin | `recipes/gin.md` |
 | gRPC | `recipes/grpc.md` |
 | resty v3 | `recipes/resty.md` |
-| `dep_gorm` / `dep_redis` / `dep_kafka` / `dep_mongo` imported | `recipes/gorm.md` / `redis.md` / `kafka-franz-go.md` / `mongo.md` |
+| `dep_redis` / `dep_kafka` / `dep_mongo` imported | `recipes/redis.md` / `kafka-franz-go.md` / `mongo.md` |
 
 The modules are independent; do not invent glue between them. A client with no recipe
-(`sqlx`, raw `pgx`, `sarama`, `amqp`, Elasticsearch) was either approved in Phase 2 —
-then a community contrib package or a thin `otel.Tracer` wrapper, reported as
-team-written — or it stays uninstrumented.
+(gorm, `sqlx`, raw `pgx`, `sarama`, `amqp`, Elasticsearch) gets exactly what the user
+chose in Phase 2, reported as team-chosen — or stays uninstrumented.
 
 **The service's own metrics** follow the Phase 2 decision; the four options and the
 rename checklist are in `references/migration.md`. When metrics are disabled, change

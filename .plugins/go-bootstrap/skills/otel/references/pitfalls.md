@@ -48,19 +48,19 @@ has to be read once per integration.
 
 - [ ] **No `context.Background()`/`TODO()` below `main`** except shutdown paths.
   → `context.md` "The grep"
-- [ ] **gorm gets `WithContext(ctx)` per call**, never a stored `Session{Context}`.
-  → `recipes/gorm.md`
+- [ ] **gorm gets `WithContext(ctx)` per call**, never a stored `Session{Context}` —
+  true for whichever instrumentation the user chose. → `context.md` "gorm"
 - [ ] **Kafka per-record work uses `record.Context`**, and the consumer has
   `ConsumeTopics` — otherwise no spans and no producer link. → `recipes/kafka-franz-go.md`
 - [ ] **mongo-driver is v1** — `otelmongo` does not compile against v2. → `versions.md`
 - [ ] **`redisotel` matches the `go-redis` version exactly.** → `versions.md`
 - [ ] **No boundary instrumented twice** on a re-run — double `otelhttp` double-counts,
-  double `otelgorm` doubles callbacks. → SKILL.md Phase 0 "Plan the delta"
+  a second database plugin doubles callbacks. → SKILL.md Phase 0 "Plan the delta"
 
 ## Metrics and export
 
-- [ ] **`otelgorm.WithoutMetrics()` when metrics are off** — `detect.sh` prints
-  `warn_otelgorm_metrics`. → `versions.md`
+- [ ] **No client plugin emits metrics the user declined** — check what any
+  user-chosen instrumentation registers on the global meter. → SKILL.md Phase 2 risks
 - [ ] **No metric renamed without written approval.** → `migration.md`
 - [ ] **The Prometheus reader is accounted for** — it is always registered; one owner of
   `/metrics`; the `Unregister` calls and `NoTranslation` stay. → `config.md` "Metric settings"
@@ -74,6 +74,6 @@ has to be read once per integration.
 
 - [ ] **weaver exit `2` was treated as data, exit `1` as "not measured".**
   → `conformance.md`
-- [ ] **`go.sql.connections_*` (otelgorm) findings are recorded as accepted**, not
-  "fixed" by renaming instruments the library owns. → `recipes/gorm.md`
+- [ ] **Findings on metrics a third-party library owns are recorded as accepted**,
+  not "fixed" by renaming instruments the service does not own. → `conformance.md`
 - [ ] **No conformance result was written that was not measured.** → `conformance.md`

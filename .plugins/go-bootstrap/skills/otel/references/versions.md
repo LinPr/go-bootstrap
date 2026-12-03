@@ -43,9 +43,9 @@ Pin that pseudo-version: `@main` written into `go.mod` is re-resolved by the nex
 
 ## Instrumentation the service adds: the service's versions first
 
-Everything not from this repository — `otelgin`, `otelgrpc`, `otelmongo`, `otelgorm`,
+Everything not from this repository — `otelgin`, `otelgrpc`, `otelmongo`,
 `redisotel`, `kotel` — is chosen **against the service's own dependencies**. The
-service already picked its gorm, franz-go, go-redis and Go version; the
+service already picked its franz-go, go-redis, mongo-driver and Go version; the
 instrumentation must fit those, not drag them forward. The versions in the tables
 below are what this repository tested, and are **only the fallback**.
 
@@ -63,7 +63,6 @@ service module **after** the Phase 1 `go get` of `go-bootstrap/otel`, because th
 OTel version that module brings in is one of the constraints:
 
 ```bash
-bash scripts/pick_version.sh github.com/uptrace/opentelemetry-go-extra/otelgorm gorm.io/gorm
 bash scripts/pick_version.sh github.com/twmb/franz-go/plugin/kotel github.com/twmb/franz-go
 bash scripts/pick_version.sh github.com/redis/go-redis/extra/redisotel/v9 github.com/redis/go-redis/v9
 bash scripts/pick_version.sh go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/mongo/otelmongo go.mongodb.org/mongo-driver
@@ -73,10 +72,14 @@ bash scripts/pick_version.sh go.opentelemetry.io/contrib/instrumentation/google.
 
 It prints `source=service|compatible|none` and `version=`. Record the `source` in the
 plan's module list, so a reviewer sees whether a version was the service's, derived
-from it, or the fallback. Measured: for a Go 1.23 service on gorm 1.25.12, franz-go
-1.18.1 and go-redis 9.18.0 it picks otelgorm v0.3.2, kotel v1.6.0 and redisotel
-v9.18.0 — the same versions `go-1.23` tests; for gorm 1.25.4 it picks otelgorm v0.2.3
-instead of upgrading gorm.
+from it, or the fallback. Measured: for a Go 1.23 service on franz-go 1.18.1, go-redis
+9.18.0, mongo-driver 1.17.10 and grpc 1.75.0 it picks kotel v1.6.0, redisotel v9.18.0,
+otelmongo v0.63.0 and otelgrpc v0.63.0 — the versions `go-1.23` tests; for a Go 1.21
+service on franz-go 1.15.0 it picks kotel v1.4.0 instead of upgrading franz-go.
+
+The script only works for packages this skill recommends. For a client without a
+recipe (gorm, sqlx, ...) the package is the user's choice (SKILL.md Phase 0), and so
+is its version.
 
 A version other than the fallback pin has not been run by this repository, so
 **always `go doc <pkg>` it** and check that the options the recipe uses exist.
@@ -95,7 +98,6 @@ Third-party clients, as `example/server` builds them on each branch:
 
 | Client | Instrumentation | `@main` | `@go-1.23` | Go floor of the `@main` pin |
 | --- | --- | --- | --- | --- |
-| `gorm.io/gorm` | `github.com/uptrace/opentelemetry-go-extra/otelgorm` | `v0.4.0` (gorm `v1.31.2`) | `v0.3.2` (gorm `v1.25.12`) | **1.26.0** |
 | `redis/go-redis/v9` | `github.com/redis/go-redis/extra/redisotel/v9` | `v9.23.0` | `v9.18.0` | — same as the client |
 | `twmb/franz-go` | `github.com/twmb/franz-go/plugin/kotel` | `v1.7.1` (franz-go `v1.22.3`) | `v1.6.0` (franz-go `v1.18.1`) | **1.25.0** |
 | `go.mongodb.org/mongo-driver` v1 | `.../mongo-driver/mongo/otelmongo` | `v0.72.0` | `v0.63.0` | 1.26.0 |
@@ -107,8 +109,6 @@ Third-party clients, as `example/server` builds them on each branch:
   by itself.
 - **`otelmongo` is mongo-driver v1 only.** A `/v2` path in `detect.sh` means stop and
   ask; the v1 monitor does not compile against v2.
-- **`otelgorm` emits metrics** (`otelsql`). A service that declined metrics adds
-  `otelgorm.WithoutMetrics()`.
 
 After each `go get`: `go.mod`'s `go` directive did not move, the client library's
 version did not move, and `go doc <pkg>` shows the options the recipe uses.

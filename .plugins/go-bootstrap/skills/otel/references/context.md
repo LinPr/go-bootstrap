@@ -53,6 +53,20 @@ Two corollaries worth writing into the plan:
 - A `context.WithValue` chain must not carry a `*gorm.DB`, a client or a logger. The
   context carries span and baggage, nothing else.
 
+### gorm
+
+Whatever instrumentation the user chose for gorm, it reads the context from the
+statement, so the same rules decide whether the spans are parented:
+
+- every repository method takes `ctx` first and starts from the shared, context-free
+  handle: `r.db.WithContext(ctx).First(&o, id)`;
+- never `db.Session(&gorm.Session{Context: ctx})` at construction time — it freezes
+  one request's context into the handle and every later caller inherits it;
+- `db.WithContext(ctx).Transaction(func(tx *gorm.DB) error { ... })` — statements use
+  `tx`, which carries the context.
+
+`db.First(...)` without `WithContext` yields a new trace per query.
+
 ### The grep (Phase 5 gate)
 
 ```bash
