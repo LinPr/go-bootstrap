@@ -8,6 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 func setupTestLogger(t *testing.T) {
@@ -223,6 +227,105 @@ func TestMiddlewareExecutionOrder(t *testing.T) {
 			if executionOrder[i] != step {
 				t.Errorf("step %d: expected %q, got %q", i, step, executionOrder[i])
 			}
+		}
+	})
+}
+
+func TestWithBaggage(t *testing.T) {
+	// The propagator is a process global and OTel's default is a no-op, so
+	// extraction only works after a service installs one — which is what
+	// bsotel.NewOtelProviders does. Install the composite here to match.
+	prev := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{},
+		propagation.Baggage{},
+	))
+	t.Cleanup(func() { otel.SetTextMapPropagator(prev) })
+
+	// capture returns the baggage members visible to the wrapped handler for req,
+	// which also carries a propagated baggage header to prove it survives.
+	capture := func(t *testing.T, mw Middleware, req *http.Request) map[string]string {
+		t.Helper()
+
+		var got map[string]string
+		inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = map[string]string{}
+			for _, m := range baggage.FromContext(r.Context()).Members() {
+				got[m.Key()] = m.Value()
+			}
+			w.WriteHeader(http.StatusOK)
+		})
+
+		req.Header.Set("baggage", "upstream-id=xyz")
+		Chain(inner, mw).ServeHTTP(httptest.NewRecorder(), req)
+		return got
+	}
+
+	t.Run("named headers become members", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("x-request-id", "req-1")
+		req.Header.Set("x-tenant-id", "acme")
+
+		got := capture(t, WithBaggage("x-request-id", "x-tenant-id"), req)
+
+		if got["x-request-id"] != "req-1" {
+			t.Errorf("x-request-id = %q, want %q", got["x-request-id"], "req-1")
+		}
+		if got["x-tenant-id"] != "acme" {
+			t.Errorf("x-tenant-id = %q, want %q", got["x-tenant-id"], "acme")
+		}
+	})
+
+	t.Run("incoming baggage header survives", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("x-request-id", "req-1")
+
+		got := capture(t, WithBaggage("x-request-id"), req)
+
+		if got["upstream-id"] != "xyz" {
+			t.Errorf("propagated member lost: %v", got)
+		}
+	})
+
+	t.Run("a named header overwrites the propagated member", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("upstream-id", "from-header")
+
+		got := capture(t, WithBaggage("upstream-id"), req)
+
+		if got["upstream-id"] != "from-header" {
+			t.Errorf("upstream-id = %q, want the header value %q", got["upstream-id"], "from-header")
+		}
+	})
+
+	t.Run("a value with a space is accepted", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("x-tenant-id", "acme corp")
+
+		got := capture(t, WithBaggage("x-tenant-id"), req)
+
+		if got["x-tenant-id"] != "acme corp" {
+			t.Errorf("x-tenant-id = %q, want %q", got["x-tenant-id"], "acme corp")
+		}
+	})
+
+	t.Run("missing headers are skipped", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+
+		got := capture(t, WithBaggage("x-request-id"), req)
+
+		if _, ok := got["x-request-id"]; ok {
+			t.Errorf("absent header produced a member: %v", got)
+		}
+	})
+
+	t.Run("no keys is a pass-through", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+
+		got := capture(t, WithBaggage(), req)
+
+		if got["upstream-id"] != "xyz" {
+			t.Errorf("propagated member lost with no keys: %v", got)
 		}
 	})
 }
