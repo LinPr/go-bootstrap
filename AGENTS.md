@@ -64,7 +64,14 @@ Rules for agents:
 - `task tidy` only visits modules in `go.work`, so it skips `gin` on `go-1.23`.
   Tidy `gin` by hand if it changes.
 - `go.work.sum` is tracked and its contents differ between branches; commit
-  updates but never copy it across a branch switch.
+  updates but never copy it across a branch switch. Each branch's copy is
+  committed **complete**, so a clean build does not modify it. Complete means it
+  already holds every `/go.mod` hash and every `h1:` hash the module graph can
+  reach — including modules only an integration or e2e build loads, such as
+  `go.yaml.in/yaml/v3`, which arrives indirectly through `grpc-gateway/v2`. If a
+  build adds a line the file was incomplete: keep the line and commit it. Do not
+  revert it, and do not reach for `-mod=readonly`, which does not prevent the
+  write.
 - **Do not run `go work sync`**: it rewrites every module's `go.mod` and
   silently upgrades dependencies.
 - The Prometheus exporter is created with `otlptranslator.NoTranslation`, so
