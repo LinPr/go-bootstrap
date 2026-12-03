@@ -50,6 +50,15 @@ claude plugin marketplace update go-bootstrap
 claude plugin update go-bootstrap@go-bootstrap
 ```
 
+**Run the first command even under time pressure — do not skip to the comparison.** It is
+not a courtesy refresh: it is what makes the comparison mean anything. Auto-update is off
+by default for a marketplace that is not one of Anthropic's official ones, so
+`known_marketplaces.json` can hold a clone that is days behind while the cache matches it
+exactly. Compare those two and both sides are equally stale, the check prints
+`installed=… marketplace=…` with the same sha, and you conclude you are current when the
+clone is several commits behind. The order in this section is load-bearing: update the
+clone, then compare.
+
 `version` is a commit sha (`5b6999322bc7`), not a semver, so compare it against the
 marketplace checkout instead of trusting a number:
 
