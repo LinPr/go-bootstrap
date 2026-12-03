@@ -21,9 +21,9 @@ has to be read once per integration.
 
 - [ ] **No `@latest`, no branch name in `go.mod`** — pseudo-versions only. → `versions.md`
 - [ ] **The ref matches the `go` directive**, and `go get` did not raise it. → `versions.md`
-- [ ] **Upstream and third-party instrumentation pinned per branch** — `otelgin`/
-  `otelgrpc`/`otelmongo` v0.63.0 on `@go-1.23`; `otelgorm` v0.3.2 and `kotel` v1.6.0
-  there, because their newer releases need Go 1.26 / 1.25. → `versions.md`
+- [ ] **Instrumentation versions came from the service first** — `pick_version.sh`
+  reported `service` or `compatible`, or the fallback pin's upgrade is in the plan's
+  risks; the client library's version in `go.mod` did not move. → `versions.md`
 - [ ] **No `bsresty.NewSlogLogger` on `@go-1.23`** — it does not exist there.
   → `capability-matrix.md`
 - [ ] **`GOSUMDB=off` blocks toolchain downloads** with `checksum database disabled`.

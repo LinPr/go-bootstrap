@@ -5,9 +5,10 @@ gorm has no official OpenTelemetry plugin. Use
 callback chain: every query, transaction and migration becomes a span without
 touching the call sites.
 
-**Pin the version from `references/versions.md`, not `@latest`:** `v0.4.0` needs
-Go 1.26 and gorm 1.31, so a `@go-1.23` service uses `v0.3.2`. The plugin API is the
-same in both.
+**Pick the version against the service's gorm**, not `@latest`:
+`bash scripts/pick_version.sh github.com/uptrace/opentelemetry-go-extra/otelgorm gorm.io/gorm`.
+`v0.4.0` needs Go 1.26 and gorm 1.31, so it is wrong for most existing services; the
+fallback pins are in `references/versions.md`.
 
 Check the installed API before generating code:
 

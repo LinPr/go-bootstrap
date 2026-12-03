@@ -36,6 +36,9 @@ v1.x. Driver v2 changed the event API, so v1 instrumentation packages do not
 compile against it. Check `dep_mongo` from the detection output: a v2 module path
 means stop and ask the user.
 
+Pick the `otelmongo` version against the service's driver and OTel:
+`bash scripts/pick_version.sh go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/mongo/otelmongo go.mongodb.org/mongo-driver`.
+
 ## The context rule
 
 Mongo spans come from the context on each operation, so the rules are the same

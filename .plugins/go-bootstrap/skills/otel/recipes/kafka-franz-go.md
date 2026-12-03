@@ -4,8 +4,10 @@
 `github.com/twmb/franz-go/plugin/kotel`, which wraps the producer and consumer
 in a `kgo.Hook` set: `WithHooks` is the only change to the client.
 
-**Pin the version from `references/versions.md`:** `v1.7.1` needs Go 1.25, so a
-`@go-1.23` service uses `v1.6.0`. The API below is the same in both.
+**Pick the version against the service's franz-go**:
+`bash scripts/pick_version.sh github.com/twmb/franz-go/plugin/kotel github.com/twmb/franz-go`.
+`v1.7.1` needs Go 1.25; the fallback pins are in `references/versions.md`. The API
+below is the same in v1.6.0 and v1.7.1.
 
 ```bash
 go doc github.com/twmb/franz-go/plugin/kotel

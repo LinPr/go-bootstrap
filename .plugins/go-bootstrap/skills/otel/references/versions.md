@@ -41,29 +41,57 @@ Pin that pseudo-version: `@main` written into `go.mod` is re-resolved by the nex
 `Dir` is the source that will be compiled. Before `go get`, read it there; after
 `go get`, `go doc <pkg>` and `go list -m -f '{{.Dir}}' <module>` answer too.
 
-## Upstream OTel instrumentation
+## Instrumentation the service adds: the service's versions first
 
-`otelhttp` comes in transitively through `go-bootstrap/http`. The others are added by
-the service, and a bare `go get` resolves to a release that requires Go 1.26:
+Everything not from this repository — `otelgin`, `otelgrpc`, `otelmongo`, `otelgorm`,
+`redisotel`, `kotel` — is chosen **against the service's own dependencies**. The
+service already picked its gorm, franz-go, go-redis and Go version; the
+instrumentation must fit those, not drag them forward. The versions in the tables
+below are what this repository tested, and are **only the fallback**.
 
-| Ref | `otelgin` / `otelgrpc` / `otelhttp` / `otelmongo` |
-| --- | --- |
-| `@main` | `v0.72.0` |
-| `@go-1.23` | `v0.63.0` |
+Order of preference:
+
+1. **The service already requires it** → keep that version.
+2. **The newest release that upgrades nothing the service pins** — its `go` directive
+   is at or below the service's, and it requires the client library and
+   `go.opentelemetry.io/otel` at or below the versions the service has.
+3. **Neither can be determined** (offline, proxy off) or **no release fits** → the
+   fallback pin below, with the upgrade it implies listed in the plan's risks.
+
+`scripts/pick_version.sh` does 1 and 2 and says which one applied. Run it in the
+service module **after** the Phase 1 `go get` of `go-bootstrap/otel`, because the
+OTel version that module brings in is one of the constraints:
 
 ```bash
-V=v0.63.0   # or v0.72.0 on @main
-go get go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin@$V
-go get go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@$V
-go get go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/mongo/otelmongo@$V
+bash scripts/pick_version.sh github.com/uptrace/opentelemetry-go-extra/otelgorm gorm.io/gorm
+bash scripts/pick_version.sh github.com/twmb/franz-go/plugin/kotel github.com/twmb/franz-go
+bash scripts/pick_version.sh github.com/redis/go-redis/extra/redisotel/v9 github.com/redis/go-redis/v9
+bash scripts/pick_version.sh go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/mongo/otelmongo go.mongodb.org/mongo-driver
+bash scripts/pick_version.sh go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin github.com/gin-gonic/gin
+bash scripts/pick_version.sh go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc google.golang.org/grpc
 ```
 
-Add only the ones the approved plan uses.
+It prints `source=service|compatible|none` and `version=`. Record the `source` in the
+plan's module list, so a reviewer sees whether a version was the service's, derived
+from it, or the fallback. Measured: for a Go 1.23 service on gorm 1.25.12, franz-go
+1.18.1 and go-redis 9.18.0 it picks otelgorm v0.3.2, kotel v1.6.0 and redisotel
+v9.18.0 — the same versions `go-1.23` tests; for gorm 1.25.4 it picks otelgorm v0.2.3
+instead of upgrading gorm.
 
-## Third-party client instrumentation
+A version other than the fallback pin has not been run by this repository, so
+**always `go doc <pkg>` it** and check that the options the recipe uses exist.
+`otelhttp` needs none of this: `go-bootstrap/http` already requires it.
 
-These are what `example/server` builds and emits telemetry with on each branch. The
-Go floor is the instrumentation module's own `go` directive, read from its `go.mod`.
+### Fallback pins
+
+Upstream OTel contrib (`otelgin`, `otelgrpc`, `otelhttp`, `otelmongo`):
+
+| Ref | Version | Go floor |
+| --- | --- | --- |
+| `@main` | `v0.72.0` | 1.26 |
+| `@go-1.23` | `v0.63.0` | 1.23 |
+
+Third-party clients, as `example/server` builds them on each branch:
 
 | Client | Instrumentation | `@main` | `@go-1.23` | Go floor of the `@main` pin |
 | --- | --- | --- | --- | --- |
@@ -72,22 +100,18 @@ Go floor is the instrumentation module's own `go` directive, read from its `go.m
 | `twmb/franz-go` | `github.com/twmb/franz-go/plugin/kotel` | `v1.7.1` (franz-go `v1.22.3`) | `v1.6.0` (franz-go `v1.18.1`) | **1.25.0** |
 | `go.mongodb.org/mongo-driver` v1 | `.../mongo-driver/mongo/otelmongo` | `v0.72.0` | `v0.63.0` | 1.26.0 |
 
-Rules:
+### Constraints that hold whatever the version
 
-- **Match the service's existing client, not the newest instrumentation.** `otelgorm`
-  `v0.4.0` drags gorm to 1.31 and asks for Go 1.26; `kotel` `v1.7.1` asks for Go 1.25.
-  On a `@go-1.23` service take the right-hand column. The recipe API (`NewPlugin`,
-  `WithDBName`, `WithoutQueryVariables`, `WithoutMetrics`; `kotel.NewKotel`) is the
-  same in both columns — only the pin changes.
-- **`redisotel` is released with the client.** Use exactly the service's `go-redis`
-  version; the hook interface is internal to the pair.
-- **`otelmongo` is mongo-driver v1 only.** A `/v2` module path in `detect.sh` means
-  stop and ask; the v1 monitor does not compile against v2.
+- **`redisotel` is released with the client.** It must equal the service's `go-redis`
+  version; the hook interface is internal to the pair. `pick_version.sh` lands there
+  by itself.
+- **`otelmongo` is mongo-driver v1 only.** A `/v2` path in `detect.sh` means stop and
+  ask; the v1 monitor does not compile against v2.
 - **`otelgorm` emits metrics** (`otelsql`). A service that declined metrics adds
   `otelgorm.WithoutMetrics()`.
 
-After each `go get`, confirm two things before generating code: `go.mod`'s `go`
-directive did not move, and `go doc <pkg>` shows the options the recipe uses.
+After each `go get`: `go.mod`'s `go` directive did not move, the client library's
+version did not move, and `go doc <pkg>` shows the options the recipe uses.
 
 ## Upgrading later
 

@@ -27,8 +27,10 @@ after that. **Every run plans and writes only the delta** (Phase 0).
 
 1. **Detect before you download.** Run `scripts/detect.sh` first. Add no dependency
    before you know the Go version, framework, logger and third-party clients.
-2. **Never `@latest`, never an unpinned version.** Every version comes from
-   `references/versions.md`; pin the pseudo-version Go resolves.
+2. **Never `@latest`, never an unpinned version.** go-bootstrap modules: the
+   pseudo-version Go resolves for the ref. Instrumentation the service adds (gorm,
+   redis, kafka, mongo, gin, grpc): **the service's own versions first** —
+   `scripts/pick_version.sh` — and the `references/versions.md` pins only as fallback.
 3. **Never start from `Config{}`.** Its `Enable` fields are `false` and silently
    disable every signal. Start from `bsotel.DefaultConfig()`.
 4. **Never trust remembered signatures.** Check the installed API with `go doc` after
@@ -136,8 +138,19 @@ go mod tidy
 go doc github.com/LinPr/go-bootstrap/otel
 ```
 
-Pin the upstream and third-party instrumentation from `references/versions.md` the
-same way — their newest releases require Go 1.25–1.26.
+Then choose each instrumentation module the plan needs against the service's own
+dependencies — after the `go get` above, since the OTel version it brings in is one of
+the constraints:
+
+```bash
+bash scripts/pick_version.sh github.com/uptrace/opentelemetry-go-extra/otelgorm gorm.io/gorm
+```
+
+`source=service` keeps the version already in `go.mod`; `source=compatible` is the
+newest release that upgrades neither the Go directive nor the client nor OTel;
+`source=none` falls back to the `references/versions.md` pin, and the upgrade that pin
+implies goes into the plan's risks. The invocation for every library is in
+`references/versions.md`.
 
 Gate: `go doc` prints the package, and the `go` directive in `go.mod` did not move.
 **Do not continue until this passes**: every later API check (hard rule 4) runs
@@ -172,7 +185,8 @@ the user can judge it without opening the file. The file states:
 
 - **the delta table** first: signal → `signal_*` state → install / finish / verify-only
 - signals enabled, with the debug and production exporter for each
-- modules to add with exact pseudo-versions, and pinned modules reused as-is
+- modules to add with exact versions and each one's `source` (`service` /
+  `compatible` / fallback pin), and pinned modules reused as-is
 - the third-party library table: version, recipe yes/no, decision
 - every file that changes, every config key added or flipped
 - the log migration: logger, call-site count, baggage members
@@ -427,7 +441,7 @@ Gate: the user answered every item.
 
 | File | Read it when |
 | --- | --- |
-| `references/versions.md` | Phase 1 — every ref and version pin |
+| `references/versions.md` | Phase 1 — the ref, the version policy, and the fallback pins |
 | `references/capability-matrix.md` | the service is on `@go-1.23` |
 | `references/config.md` | Phase 3 — merge semantics, defaults, every field |
 | `references/context.md` | before Phase 5 — ctx per layer, and the grep |
@@ -438,5 +452,5 @@ Gate: the user answered every item.
 | `recipes/*.md` | Phase 5, one per detected boundary; `recipes/logging.md` for bridge internals |
 | `templates/otel_config.go.tmpl` + `_test.go.tmpl` | Phase 3 — the settings type, mapping, and the test that the values arrive |
 | `templates/otel_conformance_report.md.tmpl` | Phase 8 |
-| `scripts/detect.sh` · `verify_trace.py` · `weaver_check.sh` · `conformance_report.py` | Phase 0 · 4–6 · 8 · 8 |
+| `scripts/detect.sh` · `pick_version.sh` · `verify_trace.py` · `weaver_check.sh` · `conformance_report.py` | Phase 0 · 1 · 4–6 · 8 · 8 |
 | `example/server` + `example/client` + `example/e2e` | the reference end state, with an e2e test asserting the traces connect |

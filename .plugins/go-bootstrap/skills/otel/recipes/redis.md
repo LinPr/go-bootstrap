@@ -4,6 +4,9 @@
 `github.com/redis/go-redis/extra/redisotel/v9`. There is no wrapper type and no
 call-site change: two functions attach hooks to a client you already built.
 
+**Use the service's `go-redis` version for `redisotel`** — they are released together:
+`bash scripts/pick_version.sh github.com/redis/go-redis/extra/redisotel/v9 github.com/redis/go-redis/v9`.
+
 ```bash
 go doc github.com/redis/go-redis/extra/redisotel/v9
 ```

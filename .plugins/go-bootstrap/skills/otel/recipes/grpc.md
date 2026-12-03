@@ -28,9 +28,10 @@ server := grpc.NewServer(
 `grpc.StatsHandler` can be passed more than once — handlers chain. Put the tracing
 handler first so the span exists before size metrics are recorded.
 
-`otelgrpc` comes from upstream contrib, not from this repository. Pin it to the
-version matching the service's ref — v0.72.0 for `@main`, v0.63.0 for `@go-1.23`.
-See `references/versions.md`.
+`otelgrpc` comes from upstream contrib, not from this repository. Keep the service's
+version if it has one; otherwise pick it against the service's dependencies with
+`bash scripts/pick_version.sh go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc google.golang.org/grpc`. Fallback pins (v0.72.0 `@main`,
+v0.63.0 `@go-1.23`) are in `references/versions.md`.
 
 Interceptor order: baggage before logging. The baggage interceptor enriches the
 context, so the logging interceptor logs the enriched trace.
