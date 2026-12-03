@@ -30,8 +30,15 @@ disappears mid-run.
 readiness, run the service against it, stop, convert to Markdown:
 
 ```bash
-bash scripts/weaver_check.sh -c '<command that starts the service>' -o ./otel-report
+bash scripts/weaver_check.sh -c '<command that starts the service>' -o ./.otel-report
 ```
+
+The `-o` directory is **scratch**: `weaver.log`, `live_check.json` and the generated
+Markdown all land there. Copy the Markdown to its fixed name under the service's docs
+directory — `<docs>/otel-conformance-report.md`, with `<docs>` resolved per "Run
+artifacts" in `SKILL.md` — before handing it over. Never leave the report only in the
+scratch directory, and never point `-o` at the docs directory itself: the by-products
+are diagnostics, not deliverables.
 
 It exports **nothing** to the service (hard rule 9), so the `-c` command must
 point the service at a **throwaway config** whose observability block uses
@@ -57,7 +64,7 @@ trace.remote_addr = "127.0.0.1:$PORT"
 metric.exporter = "grpc"
 metric.remote_addr = "127.0.0.1:$PORT"
 EOF
-bash scripts/weaver_check.sh -c "MYAPP -config $cfg" -o ./otel-report
+bash scripts/weaver_check.sh -c "MYAPP -config $cfg" -o ./.otel-report
 ```
 
 Adapt the key names to the service's own schema; the point is a copy with the
@@ -79,11 +86,11 @@ a container), run the pieces by hand:
 
 ```bash
 weaver registry live-check --otlp-grpc-port 14317 --admin-port 14320 \
-  --inactivity-timeout 30 --format json --no-stream --output ./otel-report
+  --inactivity-timeout 30 --format json --no-stream --output ./.otel-report
 # in another terminal, run the service with the OTLP endpoint pointing at 14317
 curl -X POST http://127.0.0.1:14320/stop
-python3 scripts/conformance_report.py ./otel-report/live_check.json \
-  -o ./otel-report/otel-conformance-report.md
+python3 scripts/conformance_report.py ./.otel-report/live_check.json \
+  -o "<docs>/otel-conformance-report.md"
 ```
 
 ## When weaver cannot run at all
@@ -159,8 +166,11 @@ Do not delete findings you disagree with. If the team deliberately uses a name t
 registry does not know, say "custom attribute, intentional" against it — the next
 person needs to see the disagreement, not a clean-looking report.
 
-Report location: `./otel-report/otel-conformance-report.md` in the service, so it
-lives with the code and can be regenerated.
+Report location: `<docs>/otel-conformance-report.md` in the service — `<docs>` is
+`docs/` or `doc/`, whichever the service already had — so it lives with the code and
+can be regenerated. The name is fixed, not per-run: a second integration overwrites the
+first rather than accumulating files nobody reads. The file is gitignored, because it
+describes one run and is not a source asset.
 
 Gate: the report exists, and the user has read the finding groups. The integration
 is unlikely to be fully conformant on the first pass, so the final step is always

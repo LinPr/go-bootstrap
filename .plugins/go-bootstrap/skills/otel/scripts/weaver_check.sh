@@ -3,14 +3,18 @@
 #
 # Usage:
 #   bash scripts/weaver_check.sh -c '<command that starts the service>'
-#   bash scripts/weaver_check.sh -c './bin/api' -d 45 -o ./otel-report
+#   bash scripts/weaver_check.sh -c './bin/api' -d 45 -o ./.otel-report
 #
 # Options:
 #   -c CMD    command that runs the service (required); it must point its
 #             exporters at our OTLP port, normally by passing a generated config
 #             file with the service's own flag (e.g. -config /tmp/otel-weaver.toml)
 #   -d SEC    inactivity timeout for weaver (default 30)
-#   -o DIR    output directory (default ./otel-report)
+#   -o DIR    scratch directory for weaver.log, live_check.json and the generated
+#             Markdown (default ./.otel-report). This is NOT where the deliverable
+#             lives: move the report to <docs>/otel-conformance-report.md after the
+#             run. Keep the default inside .otel-report/ so the weaver by-products
+#             never land in the service's docs directory.
 #   -r REG    registry reference (default: upstream semantic conventions)
 #   -p PORT   OTLP gRPC port (default 14317; admin port is PORT+3)
 #
@@ -26,7 +30,7 @@ set -u
 
 CMD=""
 INACTIVITY=30
-OUTDIR="./otel-report"
+OUTDIR="./.otel-report"
 REGISTRY=""
 OTLP_PORT=14317
 # The admin port must not collide with the OTLP port. Keeping it derived means

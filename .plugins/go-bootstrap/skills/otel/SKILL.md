@@ -58,6 +58,49 @@ after that. **Every run plans and writes only the delta** (Phase 0).
    via the service's own `-config` flag. Preserving an existing env-driven loader is
    fine; adding to it is not. `example/otelconf` reads no environment variable.
 
+## Run artifacts
+
+Every run writes two Markdown documents into the service's **own** docs directory,
+under fixed names, so a later run finds them instead of inventing a new pair:
+
+| Document | Filename |
+| --- | --- |
+| the Phase 2 plan | `otel-integration-plan.md` |
+| the Phase 8 report | `otel-conformance-report.md` |
+
+Resolve the directory once, before Phase 2, and use that same answer in both phases:
+
+```bash
+for d in docs doc; do [ -d "$d" ] && { DOCDIR=$d; break; }; done
+: "${DOCDIR:=docs}"
+mkdir -p "$DOCDIR"
+```
+
+`docs/` wins when both exist, `doc/` is used when it is the only one, and `docs` is
+created when neither does. The plan and the report always go there — never to the
+repository root and never to a bare `otel-report/`, which leaves run artifacts
+littered among the service's real directories.
+
+```bash
+touch .gitignore
+grep -qxF "$DOCDIR/otel-integration-plan.md" .gitignore || cat >> .gitignore <<EOF
+
+# go-bootstrap otel skill run artifacts (one pair per run, never committed)
+$DOCDIR/otel-integration-plan.md
+$DOCDIR/otel-conformance-report.md
+.otel-report/
+EOF
+```
+
+Both documents describe **one run** and are rewritten by the next one, so they are
+**ignored, not committed**. Add those lines idempotently before writing the plan; the
+`grep -qxF` guard means a re-run is a no-op. `.otel-report/` is the scratch directory
+for the weaver files (`weaver.log`, `live_check.json`) and is never a deliverable.
+
+Appending to a tracked `.gitignore` is expected — it is the one file this convention
+changes for real, so list it under files changed in the hand-off. The two documents
+themselves must never appear in `git status`; if one does, the ignore rule is wrong.
+
 ## Phase 0 — Detect (read only)
 
 ```bash
@@ -247,7 +290,8 @@ the service's config struct for it, and do not add one to `bsotel.Config`.
 
 ### The plan
 
-Write **`otel-report/integration-plan.md`**, and **print a short summary in the same
+Write **`<docs>/otel-integration-plan.md`** — `<docs>` resolved under "Run artifacts"
+above — and **print a short summary in the same
 message** — what changes per area, what the result will look like, and the risks — so
 the user can judge it without opening the file. The file states:
 
@@ -484,8 +528,8 @@ Follow `references/conformance.md`: install (musl `.tar.xz`), run
 report from `templates/otel_conformance_report.md.tmpl`. If weaver cannot run, report
 it as not run with the reason. **Never write a conformance result you did not measure.**
 
-Gate: `otel-report/otel-conformance-report.md` exists, says honestly whether weaver
-ran, and the user has read the finding groups.
+Gate: `<docs>/otel-conformance-report.md` exists under its fixed name, says honestly
+whether weaver ran, and the user has read the finding groups.
 
 ## Phase 9 — Review what the code should change next
 
@@ -526,6 +570,8 @@ reason — and the filled table was printed in the conversation.
 - third-party clients: version, instrumented or not, why
 - ctx changes, and any `context.Background()` kept on purpose
 - the conformance report path and the three or four finding groups that matter most
+- both run artifacts by their fixed names under `<docs>`, and that they are gitignored
+  rather than committed — say which directory was used when it is `doc/`, not `docs/`
 - the Phase 9 table with every decision filled
 - what the collector or platform team must confirm
 - any place the installed API differed from this skill
