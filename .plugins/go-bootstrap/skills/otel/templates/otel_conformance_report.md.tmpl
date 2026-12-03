@@ -80,12 +80,14 @@ does not know — write down the reason so the next person does not reopen it.
 ## Code review (Phase 9)
 
 Suggestions the instrumentation surfaced, each with its decision. Not done in this
-change unless the user asked.
+change unless the user asked. This is the table that was printed in the conversation
+during Phase 9 — copy it in as agreed, do not reword it, so the report and the
+transcript name the same items.
 
-| Observation | Proposed change | Cost | Decision |
-| --- | --- | --- | --- |
-| e.g. 9 `http.Client` values built the same way | one shared constructor | ~9 files | now / follow-up / no |
-| | | | |
+| # | Observation | Why it surfaced | Proposed change | Cost | Decision |
+| --- | --- | --- | --- | --- | --- |
+| 1 | e.g. 9 `http.Client` values built the same way | nine near-identical constructors | one shared constructor | ~9 files | now / follow-up / no |
+| | | | | | |
 
 ## Next phase
 

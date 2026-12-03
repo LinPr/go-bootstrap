@@ -152,7 +152,7 @@ Fill in by hand:
 - the ctx-propagation changes, including any `context.Background()` left on purpose
 - the **production exporter** block and where it lives, and that no env vars were
   added to business code
-- the Phase 9 review table (observations, proposed changes, decisions)
+- the Phase 9 review table, copied from the conversation with every decision filled
 - for each finding group: fix now, defer, or accept with a reason
 
 Do not delete findings you disagree with. If the team deliberately uses a name the

@@ -17,8 +17,9 @@ The integration has three parts, all mandatory:
 2. **Conform** (Phase 8) — measure the telemetry against the semantic conventions and
    hand over a written report. It will usually have findings; the point is to tell the
    user what to fix next, not to claim the work is clean.
-3. **Review** (Phase 9) — name what the existing code should change next and let the
-   user decide; do not refactor it inside this change.
+3. **Review** (Phase 9) — name what the existing code should change next in a table
+   printed in the conversation, and let the user decide; do not refactor it inside
+   this change.
 
 The skill is run repeatedly on the same service — logs first, traces later, metrics
 after that. **Every run plans and writes only the delta** (Phase 0).
@@ -500,7 +501,21 @@ user decides on** — never as a refactor in this change (hard rule 8). At minim
 For each: the current shape, why instrumentation exposed it, the proposed change, its
 cost. Ask: now, follow-up, or not at all.
 
-Gate: the user answered every item.
+**Print every suggestion as a numbered table in the conversation itself**, as its own
+block in the reply that also asks the questions — the user must see the list without
+opening the report, because these are decisions only they can make:
+
+| # | Observation | Why it surfaced | Proposed change | Cost | Decision |
+| --- | --- | --- | --- | --- | --- |
+| 1 | | | | | |
+
+Leave `Decision` blank while asking. After the answers, print the same table again with
+`Decision` filled, so the last thing in the conversation is the agreed list. The report
+copies that table verbatim — one table written once, not a second differently-worded
+version.
+
+Gate: every numbered row carries a decision — `now`, `follow-up`, or `no` with the
+reason — and the filled table was printed in the conversation.
 
 ## Final hand-off
 
@@ -511,7 +526,7 @@ Gate: the user answered every item.
 - third-party clients: version, instrumented or not, why
 - ctx changes, and any `context.Background()` kept on purpose
 - the conformance report path and the three or four finding groups that matter most
-- the Phase 9 list with answers
+- the Phase 9 table with every decision filled
 - what the collector or platform team must confirm
 - any place the installed API differed from this skill
 
