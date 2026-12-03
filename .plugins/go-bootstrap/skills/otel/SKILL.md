@@ -111,22 +111,26 @@ Gate: the third-party library table is ready for Phase 2, with a recipe column:
 | `dep_mongo2` | mongo-driver v2 | — the v1 monitor does not compile | **none** |
 | `dep_sqlx`, `dep_pgx`, `dep_mysql`, `dep_kafka-sarama`, `dep_amqp`, `dep_elastic` | — | — | **none — the user decides** |
 
-**Which instrumentation to use, in order:**
+**Which instrumentation to use.** Two sources are official, and they rank equally:
 
-1. **The library's own official instrumentation**, published by its maintainers —
-   gorm's `tracing` plugin, go-redis's `redisotel`, franz-go's `kotel`. It tracks the
-   library's internals and is released with it.
-2. **OpenTelemetry's contrib package** when the library publishes none — `otelhttp`,
-   `otelgin`, `otelgrpc`, `otelmongo`.
-3. **Neither exists: the user decides.** Never pick a third-party wrapper (a personal
-   or vendor repository wrapping the library): its maintenance cannot be vouched for.
-   Ask in Phase 2 whether to leave the client uninstrumented, use a package the team
-   chooses and owns, or write a thin `otel.Tracer` wrapper — and name no package. No
-   answer means uninstrumented, and the report says so.
+- **the library's own instrumentation**, published by its maintainers — gorm's
+  `tracing` plugin, go-redis's `redisotel`, franz-go's `kotel`;
+- **OpenTelemetry's contrib packages** — `otelhttp`, `otelgin`, `otelgrpc`,
+  `otelmongo`.
 
-The same order applies to any library not in this table: look for the library's own
-plugin first (its repository, its `extra/` or `plugin/` directory, its docs), then
-contrib. The ctx rules hold whatever is chosen (`references/context.md`).
+When both publish one for the same library, neither wins by default: keep the one the
+service already uses, otherwise put both in the Phase 2 question and let the user
+choose.
+
+**No official instrumentation: the user decides.** Never pick a third-party wrapper
+(a personal or vendor repository wrapping the library): its maintenance cannot be
+vouched for. Ask in Phase 2 whether to leave the client uninstrumented, use a package
+the team chooses and owns, or write a thin `otel.Tracer` wrapper — and name no
+package. No answer means uninstrumented, and the report says so.
+
+For a library not in this table, look in both places — the library's repository (its
+`extra/` or `plugin/` directory, its docs) and OpenTelemetry contrib. The ctx rules
+hold whatever is chosen (`references/context.md`).
 
 ## Phase 1 — Pick a ref and resolve it
 
@@ -184,9 +188,9 @@ a set. Never bundle independent choices into one option ("logs + traces").
   go onto every record. Never guess: the name depends on the gateway. Empty is valid.
 - **Instrumentation depth** — multi-select, one option per boundary with a recipe
   (`server span`, each outbound client family, redis, kafka, mongo).
-- **Clients without a recipe** (sqlx, sarama, ...) — one question per client. If the
-  library publishes its own instrumentation, offer that (name it and who publishes
-  it). Otherwise: leave it uninstrumented, a package the team picks and maintains, or
+- **Clients without a recipe** (sqlx, sarama, ...) — one question per client. Offer every
+  official instrumentation that exists — the library's own and/or OpenTelemetry
+  contrib, each named with who publishes it — as equal options. Otherwise: leave it uninstrumented, a package the team picks and maintains, or
   a thin `otel.Tracer` wrapper — and suggest no third-party package. Whatever the
   user names, confirm its API with `go doc` before using it.
 - **Existing Prometheus metrics** (when `native_prometheus>0`) — may names change?
@@ -364,8 +368,8 @@ Load the recipes that match Phase 0 **and** the approved table, only for boundar
 | `dep_gorm` / `dep_redis` / `dep_kafka` / `dep_mongo` imported | `recipes/gorm.md` / `redis.md` / `kafka-franz-go.md` / `mongo.md` |
 
 The modules are independent; do not invent glue between them. A client with no recipe
-(`sqlx`, raw `pgx`, `sarama`, `amqp`, Elasticsearch) gets its library's official
-instrumentation if one exists and the user approved it, otherwise exactly what the
+(`sqlx`, raw `pgx`, `sarama`, `amqp`, Elasticsearch) gets official instrumentation (the library's own or OpenTelemetry contrib) if one
+exists and the user approved it, otherwise exactly what the
 user chose in Phase 2, reported as team-chosen — or stays uninstrumented.
 
 **The service's own metrics** follow the Phase 2 decision; the four options and the
