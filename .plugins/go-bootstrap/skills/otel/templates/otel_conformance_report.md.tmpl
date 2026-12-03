@@ -4,6 +4,12 @@ Fill in the sections the generator cannot know. The parts produced by
 `scripts/conformance_report.py` go under "Conformance findings"; everything above it
 is what a reviewer needs in order to trust those findings.
 
+**Write the headings and prose in the language the user used in the conversation**,
+and keep code, identifiers, file paths, commands, config keys and telemetry attribute
+names verbatim. The English headings here are a placeholder for the template, not a
+decision about the report: a user who asked in Chinese gets a Chinese report, so the
+file and the transcript name the same things in the same words.
+
 ## Scope
 
 | Item | Value |
@@ -81,14 +87,18 @@ does not know — write down the reason so the next person does not reopen it.
 ## Code review (Phase 9)
 
 Suggestions the instrumentation surfaced, each with its decision. Not done in this
-change unless the user asked. This is the table that was printed in the conversation
-during Phase 9 — copy it in as agreed, do not reword it, so the report and the
-transcript name the same items.
+change unless the user asked. This is the list that was printed in the conversation
+during Phase 9 — copy it in as agreed with the decision column filled, do not reword
+it, so the report and the transcript name the same items.
 
 | # | Observation | Why it surfaced | Proposed change | Cost | Decision |
 | --- | --- | --- | --- | --- | --- |
 | 1 | e.g. 9 `http.Client` values built the same way | nine near-identical constructors | one shared constructor | ~9 files | now / follow-up / no |
 | | | | | | |
+
+If a proposed change needed a sentence rather than a phrase, the conversation printed
+it as a block instead of a row; compress it into the table here, since the file has
+room and the rows stay comparable across runs.
 
 ## Next phase
 

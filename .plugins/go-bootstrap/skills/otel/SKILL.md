@@ -219,8 +219,16 @@ work with it.
 
 The user reads the conversation first and the files second, often not at all. A finding
 that exists only in `<docs>/otel-integration-plan.md` has not been reported, and a
-paragraph is the wrong shape for facts that have rows and columns. Three rules:
+paragraph is the wrong shape for facts that have rows and columns. Four rules:
 
+- **Answer in the user's language.** Whatever they wrote to you in — Chinese, English,
+  either one mixed with code — is the language of your reply, including the tables,
+  the gate lines, the questions, the findings and the hand-off. Do not switch to
+  English because the rest of this skill is written in it: that is an artifact of where
+  the rules live, not the language the user chose. Keep code, identifiers, file paths,
+  commands, config keys and telemetry attribute names verbatim — translating
+  `service.name` or `signal_trace` makes them unsearchable. Write the two artifacts in
+  the same language, so the file and the conversation read as one report.
 - **Lead with the verdict.** One line answering "did it work" before any detail, and
   never open with process ("I ran `detect.sh`, then…").
 - **Facts in tables, judgment in prose.** Anything enumerable — signals, modules, files,
@@ -254,6 +262,27 @@ Phase 5 gate: failed — 2 outbound calls still without a span, listed above
 
 Report what the tool printed, not what you expected it to print. If `detect.sh` says
 `signal_trace=partial`, the table says `partial`; do not soften it to "mostly done".
+
+### When a table will not fit
+
+A table is the right shape only while its cells are short. In a narrow terminal a wide
+table is worse than no table: the cells are clipped mid-word and the reader gets
+`Observationle` / `Proposed ch` and has to guess which column they are looking at. So
+keep cells to a phrase, and when a column needs a sentence — Phase 9's "Proposed
+change" is the usual offender — print one block per item instead of a row:
+
+```
+1. **9 个 *http.Client 各自构造**
+   暴露原因：接入 trace 时 9 处重复改 Transport
+   建议：抽 client.NewHTTPClient(timeout)，统一挂 otel Transport
+   代价：~9 个文件
+   决策：____
+```
+
+Same fields, same order, same numbering, read top to bottom needing no horizontal
+space. Use the table when the answer is a word per cell and the block when it is a
+sentence. Either way the report copies what you printed — one list written once, not a
+second differently-worded version.
 
 ## Phase 0 — Detect (read only)
 
@@ -455,7 +484,8 @@ opening the file. "Short" is about length, not shape: it is three blocks, in thi
 order, and a wall of prose is not one of them.
 
 **变更** — a table, one row per area, so the shape of the change is visible before any
-sentence is read:
+sentence is read. Keep `Area` and `Files` to a phrase; the other two can run to a short
+clause but not a sentence:
 
 | Area | Now | After | Files |
 | --- | --- | --- | --- |
@@ -499,7 +529,9 @@ At least these rows, omitting none that applies:
 - dashboards and alerts affected by any metric rename
 
 `Needs your answer?` is `yes` or `no — proceeds by default`. Never decide an invasive
-one silently, and never leave the column blank.
+one silently, and never leave the column blank. If `Impact` will not fit in a phrase for
+some row, use the block form from "When a table will not fit" rather than letting the
+table wrap — the point of the column is that it can be scanned.
 
 Gate: the plan file exists, the summary and risks were printed, and the user approved.
 
@@ -755,21 +787,32 @@ user decides on** — never as a refactor in this change (hard rule 8). At minim
 For each: the current shape, why instrumentation exposed it, the proposed change, its
 cost. Ask: now, follow-up, or not at all.
 
-**Print every suggestion as a numbered table in the conversation itself**, as its own
-block in the reply that also asks the questions — the user must see the list without
-opening the report, because these are decisions only they can make:
+**Print every suggestion in the conversation itself**, as its own block in the reply
+that also asks the questions — the user must see the list without opening the report,
+because these are decisions only they can make. Six fields with a sentence among them
+will not fit a terminal (see "When a table will not fit"), so one block per item:
 
-| # | Observation | Why it surfaced | Proposed change | Cost | Decision |
-| --- | --- | --- | --- | --- | --- |
-| 1 | | | | | |
+```
+1. **相互独立的 9 个 *http.Client**
+   暴露原因：接入 trace 时，9 处各改一遍 Transport
+   建议：抽 client.NewHTTPClient(timeout)，统一挂载 otel Transport
+   代价：~9 个文件
+   决策：____
+```
 
-Leave `Decision` blank while asking. After the answers, print the same table again with
-`Decision` filled, so the last thing in the conversation is the agreed list. The report
-copies that table verbatim — one table written once, not a second differently-worded
+Keep `#`, `观察`, `暴露原因`, `建议`, `代价`, `决策` in that order whatever the width —
+the fields are what make two runs comparable. A table is acceptable only when every
+cell is a short phrase and the whole row fits in about 100 columns; when in doubt use
+the blocks, which never break.
+
+Leave `决策` as `____` while asking. After the answers, print the same list again with
+`决策` filled — `现在做` / `后续跟进` / `不做，因为…` — so the last thing in the
+conversation is the agreed list. The report carries the same items and the same
+`决策` values, as a table: one list written once, not a second differently-worded
 version.
 
-Gate: every numbered row carries a decision — `now`, `follow-up`, or `no` with the
-reason — and the filled table was printed in the conversation.
+Gate: every numbered item carries a decision — `now`, `follow-up`, or `no` with the
+reason — and the filled list was printed in the conversation.
 
 ## Final hand-off
 
