@@ -180,9 +180,17 @@ against what `go get` installed.
 ### Questions
 
 Use the question tool, **one decision per question**, multi-select when the answer is
-a set. Never bundle independent choices into one option ("logs + traces").
+a set. Give every member of a set its own option and never merge two into one line
+("logs + traces"): a bundled option hides the trade-off and cannot be half-accepted.
 
-- **Signals** — multi-select: `logs`, `traces`, `metrics`. Recommend one with the reason.
+Mark a recommendation on the individual option it applies to — `(推荐)` after that
+option's label — never on a combined row. Preselect exactly the recommended options
+and leave an option with no recommendation unselected, so the default answer is the
+plan's advice and the user only unticks what they disagree with. The reason for each
+recommendation goes in that option's description.
+
+- **Signals** — multi-select, exactly three options, one per signal: `logs`, `traces`,
+  `metrics`. No combined options; any subset is valid.
 - **Go directive** — only when it must change; name the current value.
 - **Request headers on logs** — which headers (request id, tenant id, correlation id)
   go onto every record. Never guess: the name depends on the gateway. Empty is valid.
