@@ -101,6 +101,38 @@ Appending to a tracked `.gitignore` is expected — it is the one file this conv
 changes for real, so list it under files changed in the hand-off. The two documents
 themselves must never appear in `git status`; if one does, the ignore rule is wrong.
 
+### Cleanup
+
+Everything else the run creates is **scratch, and it is deleted before the hand-off**.
+A log nobody will read is litter, and leaving it behind means the next run starts on
+somebody else's leftovers:
+
+| Path | What it holds | Disposition |
+| --- | --- | --- |
+| `/tmp/otel-run.log` | the service's stdout capture for the Phase 4/5/6 gates | delete at the end |
+| the throwaway weaver config (`/tmp/otel-weaver.toml`) | exporter overrides for the harness | delete at the end |
+| `.otel-report/` | `weaver.log`, `live_check.json`, the generated Markdown | delete once the report is copied to `<docs>` |
+| `/tmp/weaver.tar.xz`, `/tmp/weaver-x86_64-unknown-linux-musl/` | installer leftovers | delete immediately after `install` |
+| `~/.local/bin/weaver` | the tool itself | **keep** — it is installed, not a run artifact |
+| `<docs>/otel-*.md` | the plan and the report | **keep** |
+
+```bash
+rm -rf .otel-report
+rm -f /tmp/otel-run.log /tmp/otel-weaver.toml /tmp/weaver.tar.xz
+rm -rf /tmp/weaver-x86_64-unknown-linux-musl
+```
+
+The one exception is a run that **failed to measure** (weaver exit `1`): then
+`weaver.log` is the only evidence of why, so keep `.otel-report/` and name the path in
+the hand-off. A run with violations (exit `2`) still deletes it — the violations are in
+the report, which is the deliverable.
+
+`/tmp/otel-run.log` is reused by Phases 4 and 5, and again by Phase 6 when it re-proves
+the gates on a throwaway stdout config, so delete it at the end rather than after the
+first gate. If `-o` pointed somewhere other than `.otel-report/`, delete that path
+instead. Never reach for `git clean -fd` to do this: it would take unrelated untracked
+work with it.
+
 ## Phase 0 — Detect (read only)
 
 ```bash
@@ -529,7 +561,8 @@ report from `templates/otel_conformance_report.md.tmpl`. If weaver cannot run, r
 it as not run with the reason. **Never write a conformance result you did not measure.**
 
 Gate: `<docs>/otel-conformance-report.md` exists under its fixed name, says honestly
-whether weaver ran, and the user has read the finding groups.
+whether weaver ran, and the user has read the finding groups. Then run the cleanup
+block from "Run artifacts" — except on weaver exit `1`, where the log is the evidence.
 
 ## Phase 9 — Review what the code should change next
 
@@ -572,6 +605,8 @@ reason — and the filled table was printed in the conversation.
 - the conformance report path and the three or four finding groups that matter most
 - both run artifacts by their fixed names under `<docs>`, and that they are gitignored
   rather than committed — say which directory was used when it is `doc/`, not `docs/`
+- that the scratch files were removed (`.otel-report/`, the run log, the throwaway
+  config), or where `weaver.log` was kept and why the run could not be measured
 - the Phase 9 table with every decision filled
 - what the collector or platform team must confirm
 - any place the installed API differed from this skill

@@ -16,8 +16,13 @@ curl -fsSL -o /tmp/weaver.tar.xz \
 tar -xJf /tmp/weaver.tar.xz -C /tmp
 mkdir -p ~/.local/bin
 install -m 0755 "/tmp/weaver-x86_64-unknown-linux-musl/weaver" ~/.local/bin/weaver
+rm -f /tmp/weaver.tar.xz && rm -rf /tmp/weaver-x86_64-unknown-linux-musl
 weaver --version
 ```
+
+The last `rm` is not optional: the archive and the extracted directory are installer
+leftovers, not a working copy. Keep the installed binary under `~/.local/bin`, delete
+the rest as soon as `install` has run.
 
 The archive is `.tar.xz`, not `.tar.gz`, and it unpacks into a directory named
 after the target triple, so the binary is not at `/tmp/weaver`. Verified against
@@ -39,6 +44,11 @@ directory — `<docs>/otel-conformance-report.md`, with `<docs>` resolved per "R
 artifacts" in `SKILL.md` — before handing it over. Never leave the report only in the
 scratch directory, and never point `-o` at the docs directory itself: the by-products
 are diagnostics, not deliverables.
+
+Once the Markdown is copied, **delete the scratch directory** (`rm -rf .otel-report`).
+The report already carries the entity and violation counts the log held, so nothing is
+lost — except when the run failed with exit `1`, where `weaver.log` is the only account
+of what went wrong and must be kept and named in the hand-off.
 
 It exports **nothing** to the service (hard rule 9), so the `-c` command must
 point the service at a **throwaway config** whose observability block uses
@@ -115,7 +125,12 @@ report must say which question it answered:
 go run ./cmd/api > /tmp/otel-run.log 2>&1
 python3 scripts/verify_trace.py /tmp/otel-run.log \
   --require-log --require-server-span --require-client-span
+rm -f /tmp/otel-run.log
 ```
+
+Delete the capture once `verify_trace.py` has read it — the counts are printed to the
+terminal and belong in the report, so the file is dead weight afterwards. Keep it only
+if the verification **failed**, where it is the only record of what the service emitted.
 
 Write the report from `templates/otel_conformance_report.md.tmpl` either way, with
 the "Conformance checked on" row reading `not run — <reason>` instead of a weaver

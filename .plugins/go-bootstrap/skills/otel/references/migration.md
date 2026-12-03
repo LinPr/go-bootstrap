@@ -55,6 +55,12 @@ logger.
    python3 scripts/verify_trace.py /tmp/otel-run.log --require-log
    ```
 
+   Do not delete `/tmp/otel-run.log` here: Phase 5 re-runs the service into the same path
+   and re-reads it with more requirements, so the capture is still needed. The cleanup
+   block at the end of the run removes it. Deleting it now would not break Phase 5 — it
+   overwrites the file — but a failing Phase 4 capture is the only record of what the
+   service actually emitted, and it is worth keeping until the gates are green.
+
 3. Count what is left:
 
    ```bash
