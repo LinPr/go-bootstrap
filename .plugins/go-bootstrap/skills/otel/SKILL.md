@@ -135,6 +135,10 @@ dependencies, not version directories, and does not need to be involved.
    that needs another endpoint (weaver, an e2e test) gets a **throwaway config file**
    via the service's own `-config` flag. Preserving an existing env-driven loader is
    fine; adding to it is not. `example/otelconf` reads no environment variable.
+10. **Report in the shapes under "Reporting in the conversation".** Enumerable facts go
+    in tables, gate results go in one line each, and every phase that stops says what
+    it needs next. A finding the user has to reconstruct from a paragraph has not been
+    reported, however accurate the paragraph is.
 
 ## Run artifacts
 
@@ -211,6 +215,46 @@ first gate. If `-o` pointed somewhere other than `.otel-report/`, delete that pa
 instead. Never reach for `git clean -fd` to do this: it would take unrelated untracked
 work with it.
 
+## Reporting in the conversation
+
+The user reads the conversation first and the files second, often not at all. A finding
+that exists only in `<docs>/otel-integration-plan.md` has not been reported, and a
+paragraph is the wrong shape for facts that have rows and columns. Three rules:
+
+- **Lead with the verdict.** One line answering "did it work" before any detail, and
+  never open with process ("I ran `detect.sh`, then…").
+- **Facts in tables, judgment in prose.** Anything enumerable — signals, modules, files,
+  call sites, findings, decisions — is a table. Prose is for what a table cannot carry:
+  why a choice was made, what it costs.
+- **End with the next action.** What you need from the user, or what happens next, in
+  one line. A phase that stops without it leaves them waiting.
+
+What each phase prints:
+
+| Phase | Shape |
+| --- | --- |
+| −1 | `installed=… marketplace=…`, then one line: current, stale, or unverified |
+| 0 | the detection table, then the delta table with real values filled in |
+| 1 | one row per module: `otel@<pseudo-version>`, and the `go` directive before → after |
+| 2 | the 变更 table, the result paragraph, the 风险 table (below) |
+| 3 | the config keys table: key, old value, new value |
+| 4–6 | one gate line per signal, in the form below |
+| 7 | a table of command → result, one row per command that ran |
+| 8 | findings grouped by severity with their counts, and the report path |
+| 9 | the numbered decision table, twice: blank while asking, filled after |
+| hand-off | the grouped list under "Final hand-off" |
+
+A gate prints as one line, because someone scanning the conversation for trouble must
+find it without reading around it:
+
+```
+Phase 4 gate: passed — 7 call sites migrated, 0 left on the old logger
+Phase 5 gate: failed — 2 outbound calls still without a span, listed above
+```
+
+Report what the tool printed, not what you expected it to print. If `detect.sh` says
+`signal_trace=partial`, the table says `partial`; do not soften it to "mostly done".
+
 ## Phase 0 — Detect (read only)
 
 ```bash
@@ -253,6 +297,11 @@ Plan against the difference. `signal_metric=absent` with `native_prometheus>0` i
   another signal's `enable`.
 - **Reuse the existing settings type and mapping** (Phase 3). One config type, one
   mapping, one `NewOtelProviders` per process.
+
+**Print that delta table with the real values filled in before moving on**, one row per
+signal, plus a one-line verdict naming the framework, logger and Go directive. Do not
+paste `detect.sh`'s `key=value` output raw: forty flat lines are unreadable and the
+delta is what the user is approving. Nothing else from Phase 0 needs printing.
 
 Gate: `go_version` is **1.23 or newer**. Older: stop, and recommend upgrading the `go`
 directive as the user's decision. Never edit `go.mod` to a version the service's own
@@ -401,9 +450,22 @@ the service's config struct for it, and do not add one to `bsotel.Config`.
 ### The plan
 
 Write **`<docs>/otel-integration-plan.md`** — `<docs>` resolved under "Run artifacts"
-above — and **print a short summary in the same
-message** — what changes per area, what the result will look like, and the risks — so
-the user can judge it without opening the file. The file states:
+above — and **print the summary in the same message**, so the user can approve without
+opening the file. "Short" is about length, not shape: it is three blocks, in this
+order, and a wall of prose is not one of them.
+
+**变更** — a table, one row per area, so the shape of the change is visible before any
+sentence is read:
+
+| Area | Now | After | Files |
+| --- | --- | --- | --- |
+
+**结果** — two or three sentences: what a request looks like once this lands, and what
+the user will see in the collector afterwards.
+
+**风险** — the table from "Risks" below, with every row that needs an answer marked.
+
+The file states:
 
 - **the delta table** first: signal → `signal_*` state → install / finish / verify-only
 - signals enabled, with the debug and production exporter for each
@@ -419,7 +481,14 @@ the user can judge it without opening the file. The file states:
 
 ### Risks
 
-Put a **风险** section in the plan and the summary. At least:
+Put a **风险** section in the plan and the summary, as a table rather than a bullet
+list — the question it has to answer is "which of these needs me?", and that is a
+column:
+
+| Risk | Impact | Needs your answer? |
+| --- | --- | --- |
+
+At least these rows, omitting none that applies:
 
 - changing the `go` directive (the service's CI must produce that toolchain)
 - new dependencies and the transitive upgrades they drag in
@@ -429,8 +498,8 @@ Put a **风险** section in the plan and the summary. At least:
 - the stdout → collector switch, the change most likely to drop telemetry silently
 - dashboards and alerts affected by any metric rename
 
-For each, say whether the plan proceeds by default or needs the user's answer. Never
-decide an invasive one silently.
+`Needs your answer?` is `yes` or `no — proceeds by default`. Never decide an invasive
+one silently, and never leave the column blank.
 
 Gate: the plan file exists, the summary and risks were printed, and the user approved.
 
@@ -534,6 +603,10 @@ defer func() {
 Once, before the server starts, with the shutdown deferred first so it runs last.
 Startup and shutdown failures go to `os.Stderr`: after shutdown slog writes nowhere.
 
+Show the wiring as a **small diff, not the whole function** — the reader needs to see
+where the four calls sit relative to the server start, and a fifty-line `main` hides
+that. Then a table of the config keys you added or flipped, `key | old | new`.
+
 Gate: `go build ./...` passes, and changing `service_name` in the file changes the
 exported resource.
 
@@ -594,6 +667,11 @@ python3 scripts/verify_trace.py /tmp/otel-run.log \
 Exit 0: a server and a client span share a trace, spans are linked, and a log carries
 the trace id. `shared_server_client_traces=0` means an outbound call dropped the ctx.
 
+Print the gate line and the script's own counters — `spans=… shared_server_client_traces=…`
+— as they printed. When a gate fails, lead with the failing line and list the offending
+call sites as rows, `file:line | what is missing`; do not describe them in a paragraph
+the user has to parse into locations.
+
 ## Phase 6 — Production exporter
 
 stdout is for the wiring gates, not a deployment. Write a **production config block**
@@ -611,6 +689,10 @@ for the enabled signals with the Phase 2 exporter:
   serve `/metrics` with `promhttp.Handler()`, or tell the operator it is unused
 
 Gate: telemetry arrives at the collector, and `/metrics` answers if exposed.
+
+Name the check you used and what it showed in one line — "collector query UI: 3 traces
+for the smoke request", or "re-ran `verify_trace.py` on a throwaway stdout config:
+exit 0". "Verified" on its own is not a result.
 
 **Then re-prove Phases 4 and 5.** Switching exporters is the change that drops
 telemetry silently: a wrong address, a `host:port` given to the HTTP exporter, a
@@ -631,6 +713,10 @@ go test -race ./...    # services with concurrent handlers
 Gate: all green. A staged run still re-runs the Phase 4/5 gate for signals that were
 `present` at the start — adding one signal must not have changed another.
 
+Report the commands as a table, `command | result`, one row each, passing or failing.
+A run where everything passes is four short rows and reads in a glance; a paragraph
+saying "build and tests pass" leaves the reader unsure what actually ran.
+
 ## Phase 8 — Conformance check with weaver
 
 Follow `references/conformance.md`: install (musl `.tar.xz`), run
@@ -641,6 +727,19 @@ it as not run with the reason. **Never write a conformance result you did not me
 Gate: `<docs>/otel-conformance-report.md` exists under its fixed name, says honestly
 whether weaver ran, and the user has read the finding groups. Then run the cleanup
 block from "Run artifacts" — except on weaver exit `1`, where the log is the evidence.
+
+Print the findings in the conversation, grouped by severity, as counts first and rows
+second — the user is deciding whether this run is good enough, and that is a question
+about proportions, not about any single finding:
+
+```
+weaver: ran, exit 2 — 3 error(s), 9 warning(s), 41 informational
+```
+
+Then a table of the error and warning groups, one row per group, with a representative
+attribute and the count. Informational findings stay in the report; say how many there
+are and do not list them. If the run could not be measured, the first line says so and
+the reason takes the place of the counts.
 
 ## Phase 9 — Review what the code should change next
 
@@ -674,18 +773,33 @@ reason — and the filled table was printed in the conversation.
 
 ## Final hand-off
 
+Close with a **grouped** list, not one flat run of twelve bullets — the user skims this
+looking for the two or three items that need them, and a single list buries those
+evenly among the rest.
+
+**What changed**
+
 - modules and exact versions added; the Go version validated on
 - the delta this run applied, per signal
 - files changed; config keys added or flipped — and confirm **no** env read was added
 - signals enabled with debug and production exporter; signals declined
 - third-party clients: version, instrumented or not, why
 - ctx changes, and any `context.Background()` kept on purpose
+
+**What to read**
+
 - the conformance report path and the three or four finding groups that matter most
 - both run artifacts by their fixed names under `<docs>`, and that they are gitignored
   rather than committed — say which directory was used when it is `doc/`, not `docs/`
+- the Phase 9 table with every decision filled
+
+**Housekeeping**
+
 - that the scratch files were removed (`.otel-report/`, the run log, the throwaway
   config), or where `weaver.log` was kept and why the run could not be measured
-- the Phase 9 table with every decision filled
+
+**Still open**
+
 - what the collector or platform team must confirm
 - any place the installed API differed from this skill
 
