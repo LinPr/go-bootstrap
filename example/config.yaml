@@ -25,9 +25,9 @@ observability:
     interval_seconds: 30
     enable_runtime_metrics: true
     cardinality_limit: 2000
-    # A Prometheus reader is always registered by the library, in addition to the
-    # exporter above. Serve it yourself if you want /metrics; no exporter value
-    # turns it off.
+    # A Prometheus reader is registered by the library whenever `enable` above is
+    # true, in addition to the exporter. It has no switch of its own: `enable:
+    # false` is the only way to have no /metrics at all. Serve it yourself.
 
   log:
     enable: true

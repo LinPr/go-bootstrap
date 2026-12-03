@@ -124,10 +124,12 @@ type TraceConfig struct {
 
 // MetricConfig holds metric settings.
 type MetricConfig struct {
-	// Enable toggles metrics.
+	// Enable toggles metrics. When false, no meter provider is built, so no
+	// Prometheus reader is registered and /metrics has nothing to serve.
 	Enable bool
-	// Exporter is the exporter type: stdout, http, grpc.
-	// Note: prometheus Reader is added for metrics debugging by default, users are responsible for registering the /metrics endpoint.
+	// Exporter is the exporter type: stdout, http, grpc. It does not control the
+	// Prometheus reader: whenever Enable is true that reader is registered as
+	// well, and the service is responsible for exposing /metrics.
 	Exporter ExporterType
 	// RemoteAddr is the remote address for HTTP and gRPC.
 	RemoteAddr string

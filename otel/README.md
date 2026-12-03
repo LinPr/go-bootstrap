@@ -151,8 +151,8 @@ The exporter is safe for concurrent use and returns
 
 ### Metrics
 
-Each metric provider gets a Prometheus reader (always registered; serve it
-with `promhttp.Handler()`) plus a periodic OTLP reader built from
+Each metric provider gets a Prometheus reader (registered whenever `Enable` is
+true; serve it with `promhttp.Handler()`) plus a periodic OTLP reader built from
 `Exporter` / `RemoteAddr` / `IntervalSeconds`. `Exemplars` use
 `exemplar.TraceBasedFilter`. File exporters are rejected for metrics.
 
@@ -163,7 +163,8 @@ decided at scrape time from the `escaping=` parameter of the request's
 dotted names, Prometheus 2.x receives underscore-escaped names.
 
 Initialization also unregisters the `client_golang` Go and process collectors
-from the default registry. Without that, `client_golang` adds them lazily on the
+from the default registry — again only when `Enable` is true, since it happens
+inside the same function. Without that, `client_golang` adds them lazily on the
 first gather and `/metrics` reports `go_memstats_*` / `process_*` next to the
 OTel runtime metrics (`go.memory.used`, `go.goroutine.count`, …). Unregistering
 keeps the runtime metrics the single source for those values.
@@ -264,8 +265,8 @@ See the sibling `http` and `grpc` modules: `NewHttpServerOtelHandler`,
 
 Exporters: `ExporterTypeStdout`, `ExporterTypeFile` (= `ExporterTypeFileOtlpJson`,
 OTLP JSON envelope), `ExporterTypeFileJson` (flat JSON lines), `ExporterTypeHTTP`,
-`ExporterTypeGRPC`. There is no Prometheus exporter constant — a Prometheus
-reader is always registered.
+`ExporterTypeGRPC`. There is no Prometheus exporter constant — the Prometheus
+reader is attached to `Enable`, not to `Exporter`.
 
 Logger types: `LoggerTypeSlog`, `LoggerTypeZap` (implemented);
 `LoggerTypeLogrus`, `LoggerTypeLogr` (reserved, no-op).
