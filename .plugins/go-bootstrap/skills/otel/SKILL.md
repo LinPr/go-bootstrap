@@ -24,6 +24,13 @@ The integration has three parts, all mandatory:
 The skill is run repeatedly on the same service — logs first, traces later, metrics
 after that. **Every run plans and writes only the delta** (Phase 0).
 
+A run touches the service repository in exactly three ways outside the code: it writes
+`<docs>/otel-integration-plan.md` and `<docs>/otel-conformance-report.md` under fixed
+names — `docs/` or `doc/`, whichever the service already has — and appends both to
+`.gitignore`, because they describe one run and are rewritten by the next. Everything
+else it creates is scratch and is deleted before the hand-off. "Run artifacts" has the
+resolution snippet, the ignore rule and the cleanup list.
+
 ## Hard rules
 
 1. **Detect before you download.** Run `scripts/detect.sh` first. Add no dependency
