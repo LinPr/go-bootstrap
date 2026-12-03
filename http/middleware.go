@@ -9,6 +9,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 type responseRecorder struct {
@@ -98,6 +102,49 @@ func Chain(handler http.Handler, middlewares ...Middleware) http.Handler {
 func OtelMiddleware(operation string) Middleware {
 	return func(next http.Handler) http.Handler {
 		return NewHttpServerOtelHandler(next, operation)
+	}
+}
+
+// WithBaggage extracts the named headers as baggage members and adds them to the
+// request context. It is a Middleware, so it composes with Chain and
+// OtelMiddleware and hands the request to next rather than to a global mux.
+//
+// The incoming "baggage" header is extracted first with the global propagator so
+// members a caller propagated survive. A named header then overwrites a member
+// with the same key — last one wins, which is what a gateway-set header should do.
+func WithBaggage(headerKeys ...string) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := otel.GetTextMapPropagator().Extract(
+				r.Context(),
+				propagation.HeaderCarrier(r.Header),
+			)
+
+			members := baggage.FromContext(ctx).Members()
+			for _, key := range headerKeys {
+				if v := r.Header.Get(key); v != "" {
+					// NewMemberRaw, not NewMember: a header carries the literal
+					// value. NewMember treats its input as already percent-encoded
+					// and unescapes it, so "acme corp" is rejected and "a%20b"
+					// silently becomes "a b".
+					m, err := baggage.NewMemberRaw(key, v)
+					if err != nil {
+						slog.ErrorContext(ctx, "failed to create baggage member", "error", err, "key", key)
+						continue
+					}
+					members = append(members, m)
+				}
+			}
+
+			newBaggage, err := baggage.New(members...)
+			if err != nil {
+				slog.ErrorContext(ctx, "failed to create baggage", "error", err)
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+
+			next.ServeHTTP(w, r.WithContext(baggage.ContextWithBaggage(ctx, newBaggage)))
+		})
 	}
 }
 
