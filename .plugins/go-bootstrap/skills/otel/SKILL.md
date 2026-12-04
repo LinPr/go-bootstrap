@@ -136,7 +136,10 @@ dependencies, not version directories, and does not need to be involved.
    that extracted first hands it a noop provider and the SERVER span is never created
    — no error, no span, metrics still exported. Read `references/context.md` — "One
    Extract per process", "On net/http the SERVER span can vanish instead of forking",
-   and "The grep" — before Phase 5.
+   and "The grep" — before Phase 5. `verify_trace.py --require-parented` catches the
+   second-extract half of this and nothing else: it cannot see a span that was never
+   created, so a deleted SERVER span passes it. Count server spans per transport
+   yourself, or assert it in the service's test.
 7. **Never instrument a library the user has not approved.** No recipe means ask in
    Phase 2; never swap in a lookalike package.
 8. **Do not touch unrelated code.** No renames, no formatting sweeps, no upgrades
@@ -841,11 +844,25 @@ the trace id, and no span is a sibling of the SERVER span it should hang under.
 `forked_spans=1` means something extracted the traceparent a second time
 (`references/context.md` "One Extract per process").
 
+Know what the script is proving before you report it. It checks **causality within
+one process** — a span this process emitted is parented by a span this process
+emitted, SERVER spans excepted — which is a rule that holds for any topology, so
+the same command works on every service. It does **not** know the call graph. It
+cannot say that a request should have produced both an HTTP and a gRPC SERVER
+span, and it cannot see a span that was never created. So "the trace has the right
+shape" is not what exit 0 means; it means **nothing was re-parented**.
+
+The missing-span half is yours to check, and it is not optional:
+
 The script cannot see a span that was never created, so read `server_spans=` against
 the transports you wired: a `net/http` service whose baggage helper extracted before
 `otelhttp` loses its SERVER span outright while `spans=` still looks healthy. Every
 transport you instrumented must contribute a server span; if one did not, see
 `references/context.md` "On net/http the SERVER span can vanish instead of forking".
+When the service has a test harness, that count belongs in it rather than in one
+person's reading of a log — assert a SERVER span per transport and "no span hangs
+off a parent the capture never emitted". `example/e2e` in `go-bootstrap` is the
+worked version.
 
 Print the gate line and the script's own counters — `spans=… shared_server_client_traces=… forked_spans=…`
 — as they printed. When a gate fails, lead with the failing line and list the offending

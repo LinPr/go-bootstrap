@@ -237,6 +237,15 @@ caller sent. The rule from the incident is worth repeating verbatim — **只看
 correct cross-process parenting, not a fork; two spans sharing an *upstream* parent
 is the fork.
 
+This rule is what `verify_trace.py --require-parented` automates, and it is the
+whole of what it automates. It answers "did a second extract re-parent something",
+which needs no knowledge of the service and therefore works everywhere. It does
+not answer "is every span that should exist here" — a deleted SERVER span leaves
+the remaining spans correctly parented, so the check passes. That second question
+needs the service's own test: one SERVER span per instrumented transport, asserted
+per instrumentation scope, plus the same no-orphan rule. `example/e2e` in
+`go-bootstrap` is the reference implementation.
+
 Two more shapes worth naming, because both look healthy in a span count:
 
 - **A CLIENT span with no SERVER span.** The peer exported nothing, or — on

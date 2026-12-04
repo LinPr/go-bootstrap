@@ -128,9 +128,25 @@ report must say which question it answered:
 ```bash
 go run ./cmd/api > /tmp/otel-run.log 2>&1
 python3 scripts/verify_trace.py /tmp/otel-run.log \
-  --require-log --require-server-span --require-client-span
+  --require-log --require-server-span --require-client-span --require-parented
 rm -f /tmp/otel-run.log
 ```
+
+Run `--require-parented` here even though the wiring gates in Phase 5 are the
+usual home for it: this fallback is what a service gets when weaver cannot run,
+so it is the only tree check that service will see. Without it the capture proves
+the spans are connected but not that they hang where the code says they do.
+
+What the script can and cannot answer, because the report has to be honest about
+it. It checks **causality within one process**: every span this process emitted
+must be parented by a span this process emitted (a SERVER span is the one
+exception — its remote parent is the correct result of a single extract). That
+holds for any topology, which is why the same command works on every service. It
+does **not** know the service's call graph: it cannot tell that a request should
+have produced an HTTP SERVER span *and* a gRPC one, and it cannot see a span that
+was never created. So it proves "nothing was re-parented", not "everything that
+should exist exists" — the latter is Phase 5's per-transport count, and only a
+test that knows the topologies can assert it.
 
 Delete the capture once `verify_trace.py` has read it — the counts are printed to the
 terminal and belong in the report, so the file is dead weight afterwards. Keep it only

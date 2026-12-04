@@ -14,6 +14,17 @@ JSON objects; a span carries `SpanContext`/`Parent`, a log record carries `Trace
 The parser walks every JSON value in the file and ignores everything else, so log
 lines printed before initialization or by other libraries do not break it.
 
+What it can prove, and what it cannot. Every check here is about **one process**:
+the ids are non-zero, the spans link across the wire, and every span this process
+emitted is parented by a span this process emitted. That last rule needs no
+knowledge of the call graph, so it holds for any topology — which is why one
+command works on every service. The cost is that it also says nothing about the
+topology: this script cannot tell you that a request should have produced both an
+HTTP SERVER span and a gRPC one, and it cannot see a span that was never created.
+A deleted SERVER span and a correctly parented one can produce the same `spans=`
+count. Run `--require-server-span`, read `server_spans=` against the transports you
+wired, and let a test that knows the service assert the rest.
+
 Exit status:
     0  every requested assertion holds
     1  an assertion failed, or the file could not be read
