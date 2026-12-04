@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/propagation"
 	"google.golang.org/grpc"
@@ -53,8 +52,15 @@ func Extract(ctx context.Context, propagators propagation.TextMapPropagator) con
 	return propagators.Extract(ctx, MetadataCarrier(md))
 }
 
-// UnaryServerBaggageInterceptor extracts OpenTelemetry propagation data from gRPC metadata
+// UnaryServerBaggageInterceptor extracts OpenTelemetry baggage from gRPC metadata
 // and creates baggage members from specified metadata keys.
+//
+// It parses baggage only, never traceparent. otelgrpc's stats handler creates the
+// SERVER span in TagRPC, which runs before every server interceptor, so an extract
+// with the global propagator here would replace that span with the inbound remote
+// one and turn every span the handler creates into its sibling — no build, vet or
+// test would fail. Interceptor order cannot fix that; extracting baggage alone
+// leaves the span alone.
 func UnaryServerBaggageInterceptor(mdKeys ...string) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		md, ok := metadata.FromIncomingContext(ctx)
@@ -62,7 +68,7 @@ func UnaryServerBaggageInterceptor(mdKeys ...string) grpc.UnaryServerInterceptor
 			return handler(ctx, req)
 		}
 
-		ctx = otel.GetTextMapPropagator().Extract(ctx, MetadataCarrier(md))
+		ctx = propagation.Baggage{}.Extract(ctx, MetadataCarrier(md))
 		members := baggage.FromContext(ctx).Members()
 
 		for _, key := range mdKeys {
@@ -87,8 +93,11 @@ func UnaryServerBaggageInterceptor(mdKeys ...string) grpc.UnaryServerInterceptor
 	}
 }
 
-// StreamServerBaggageInterceptor extracts OpenTelemetry propagation data from gRPC metadata
+// StreamServerBaggageInterceptor extracts OpenTelemetry baggage from gRPC metadata
 // and creates baggage members from specified metadata keys for streaming RPCs.
+//
+// Same rule as the unary interceptor: baggage only, so the SERVER span otelgrpc
+// created in TagRPC survives.
 func StreamServerBaggageInterceptor(mdKeys ...string) grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		ctx := ss.Context()
@@ -97,7 +106,7 @@ func StreamServerBaggageInterceptor(mdKeys ...string) grpc.StreamServerIntercept
 			return handler(srv, ss)
 		}
 
-		ctx = otel.GetTextMapPropagator().Extract(ctx, MetadataCarrier(md))
+		ctx = propagation.Baggage{}.Extract(ctx, MetadataCarrier(md))
 		members := baggage.FromContext(ctx).Members()
 
 		for _, key := range mdKeys {
