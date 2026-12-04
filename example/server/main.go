@@ -152,12 +152,16 @@ func run() error {
 // startGRPC wires the two layers this repository provides. otelgrpc creates the
 // spans and extracts traceparent/baggage; bsgrpc adds baggage promotion from
 // metadata, request logging, and payload-size metrics.
+//
+// The baggage interceptor goes first so the logging interceptor sees the promoted
+// members, and it extracts baggage only — the SERVER span already exists by then,
+// because otelgrpc's stats handler creates it in TagRPC, before any interceptor
+// runs. See the comment on bsgrpc.UnaryServerBaggageInterceptor.
 func startGRPC(lis net.Listener, store order.Repository, metrics *order.Metrics, stores *data.Stores, baggageKeys []string) (*grpc.Server, error) {
 	srv := grpc.NewServer(
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.StatsHandler(bsgrpc.NewServerMessageSizeStatsHandler()),
 		grpc.ChainUnaryInterceptor(
-			// Baggage first: it enriches the context the logging interceptor sees.
 			bsgrpc.UnaryServerBaggageInterceptor(baggageKeys...),
 			bsgrpc.UnaryServerLoggingInterceptor(),
 		),
@@ -181,10 +185,10 @@ func startGRPC(lis net.Listener, store order.Repository, metrics *order.Metrics,
 	return srv, nil
 }
 
-// startHTTP wires the two layers this repository provides for HTTP, in the same
-// order the gRPC server uses: baggage promotion first, so the members are on the
-// context the otel handler and every log record see, then the net/http
-// instrumentation that creates the server span and extracts traceparent/baggage.
+// startHTTP wires the two layers this repository provides for HTTP. WithBaggage
+// promotes the named headers into baggage members and OtelMiddleware creates the
+// server span and extracts traceparent; WithBaggage parses baggage only, so the
+// order does not affect the trace and the members are on the context either way.
 func startHTTP(lis net.Listener, h *httpapi.Handler, baggageKeys []string) *http.Server {
 	mux := http.NewServeMux()
 	h.Register(mux)

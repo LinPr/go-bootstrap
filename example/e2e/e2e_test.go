@@ -182,6 +182,11 @@ func TestPairedExample(t *testing.T) {
 	serverOut := assertTraceConnected(t, "server", server)
 	assertSameTrace(t, clientOut, serverOut)
 	assertBaggageOnLogs(t, serverOut)
+
+	// Sharing a trace id is not enough: every process can extract traceparent a
+	// second time and still export spans under that id. These assert the shape.
+	assertServerSpansPerTransport(t, serverOut)
+	assertNoForkedSpans(t, serverOut)
 }
 
 // TestHTTPBaggageFromHeader proves the server promotes a plain header into
@@ -446,6 +451,143 @@ func assertBaggageOnLogs(t *testing.T, serverOut string) {
 	if !strings.Contains(serverOut, `"x-request-id"`) {
 		t.Fatalf("no log record carries x-request-id; baggage promotion or the handler is missing\n%s",
 			truncate(serverOut))
+	}
+}
+
+// otelSpan is the part of the stdouttrace JSON these assertions read. It is a
+// separate type from the one in assertChildSpanFrom on purpose: that one decodes
+// gorm spans only, and folding the two together would hide a field rename behind
+// a shared struct.
+type otelSpan struct {
+	Name        string
+	SpanContext struct {
+		TraceID string
+		SpanID  string
+	}
+	Parent struct {
+		TraceID string
+		SpanID  string
+	}
+	SpanKind             int
+	InstrumentationScope struct{ Name string }
+}
+
+const (
+	spanKindServer = 2
+	spanKindClient = 3
+
+	// The scope names upstream contrib registers its server spans under. Asserting
+	// on them rather than on a span name keeps the test independent of the route
+	// naming scheme, which changes between semconv versions.
+	otelhttpScope  = "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	otelgrpcScope  = "go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	zeroSpanID     = "0000000000000000"
+	zeroTraceIDHex = "00000000000000000000000000000000"
+)
+
+// parseSpans returns every span in the captured output that belongs to a real
+// trace.
+func parseSpans(out string) []otelSpan {
+	var spans []otelSpan
+	scanner := bufio.NewScanner(strings.NewReader(out))
+	scanner.Buffer(make([]byte, 0, 1<<20), 1<<22)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.Contains(line, `"SpanContext"`) {
+			continue
+		}
+		var span otelSpan
+		if json.Unmarshal([]byte(line), &span) != nil {
+			continue
+		}
+		if span.SpanContext.TraceID == "" || span.SpanContext.TraceID == zeroTraceIDHex {
+			continue
+		}
+		spans = append(spans, span)
+	}
+	return spans
+}
+
+// assertServerSpansPerTransport fails when a wired transport exported no SERVER
+// span. The failure this catches is silent: a baggage helper that extracts with
+// the global propagator before otelhttp hands it a non-recording span, otelhttp
+// takes the tracer from the request context, and the server span is never
+// created. Everything else still looks healthy — the metrics are exported, the
+// trace ids match, gRPC spans are present — so only a per-transport count sees it.
+func assertServerSpansPerTransport(t *testing.T, serverOut string) {
+	t.Helper()
+	spans := parseSpans(serverOut)
+
+	got := map[string]int{}
+	for _, span := range spans {
+		if span.SpanKind != spanKindServer {
+			continue
+		}
+		got[span.InstrumentationScope.Name]++
+	}
+
+	for _, scope := range []struct {
+		name string
+		why  string
+	}{
+		{otelhttpScope, "the HTTP server span is missing; see bshttp.WithBaggage's doc comment"},
+		{otelgrpcScope, "the gRPC server span is missing; otelgrpc's stats handler must be registered"},
+	} {
+		if got[scope.name] == 0 {
+			t.Fatalf("no SERVER span from %s: %s\n%s", scope.name, scope.why, truncate(serverOut))
+		}
+	}
+}
+
+// assertNoForkedSpans fails when a span this process exported hangs off a span
+// the process never emitted, in a trace that also contains a SERVER span.
+//
+// Output through the stdout exporter is complete by definition: the export we are
+// reading is the whole batch, so a parent missing from it cannot be another span
+// of this process — it is the caller's remote span. A SERVER span is exempt: one
+// remote parent is what a correct extract produces. Anything else with a remote
+// parent is a second extract that replaced the SERVER span.
+func assertNoForkedSpans(t *testing.T, serverOut string) {
+	t.Helper()
+	spans := parseSpans(serverOut)
+
+	byTrace := map[string][]otelSpan{}
+	emitted := map[string]bool{}
+	for _, span := range spans {
+		byTrace[span.SpanContext.TraceID] = append(byTrace[span.SpanContext.TraceID], span)
+		emitted[span.SpanContext.SpanID] = true
+	}
+
+	var forked []string
+	for _, group := range byTrace {
+		hasServer := false
+		for _, span := range group {
+			if span.SpanKind == spanKindServer {
+				hasServer = true
+				break
+			}
+		}
+		if !hasServer {
+			// A trace with no server span here belongs to another process in the
+			// capture; its parenting is not this assertion's subject.
+			continue
+		}
+		for _, span := range group {
+			if span.SpanKind == spanKindServer {
+				continue
+			}
+			parent := span.Parent.SpanID
+			if parent == "" || parent == zeroSpanID || emitted[parent] {
+				continue
+			}
+			forked = append(forked, fmt.Sprintf("%s (kind %d, scope %s) -> parent %s",
+				span.Name, span.SpanKind, span.InstrumentationScope.Name, parent))
+		}
+	}
+
+	if len(forked) > 0 {
+		t.Fatalf("%d span(s) hang off a span this process never emitted, so a second Extract replaced the SERVER span:\n  %s\n%s",
+			len(forked), strings.Join(forked, "\n  "), truncate(serverOut))
 	}
 }
 

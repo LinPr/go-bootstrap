@@ -9,7 +9,7 @@ contrib instrumentation; see `references/versions.md` in the skill.
 cd example
 go run ./server      # HTTP + gRPC server, instrumented
 go run ./client      # paired client: HTTP call, gRPC unary, gRPC stream
-go test -tags e2e ./e2e/   # asserts the traces and logs connect
+go test -tags e2e ./e2e/   # asserts the trace tree, the logs, and the baggage
 ```
 
 `server` prints the two addresses it bound to, and `client` takes them as flags.
@@ -35,7 +35,7 @@ example/
 │       ├── httpapi/         # HTTP handlers, which call the gRPC API
 │       └── grpcapi/         # gRPC handlers, which use the repository and the stores
 ├── client/main.go           # paired client for the server above
-├── e2e/e2e_test.go          # end-to-end trace/log assertions
+├── e2e/e2e_test.go          # end-to-end trace-tree/log assertions
 └── taskpool/main.go         # the task-pool skill's example
 ```
 
@@ -151,7 +151,17 @@ streaming call, and then asserts on the captured output:
 | a span carries a non-zero trace id, in each process | instrumentation not installed, or spans not exported |
 | a log record carries a non-zero trace id, in each process | `slog.InfoContext` missing, or the call site used a background context |
 | client and server share a trace id | traceparent not crossing the wire |
+| a `SERVER` span comes from `otelhttp` **and** from `otelgrpc` | a baggage helper extracted first and `otelhttp` then took the noop tracer from the request context, deleting the HTTP server span |
+| no non-`SERVER` span is parented by a span this process never emitted | a second `Extract` replaced the `SERVER` span, so the handler's spans became its siblings instead of its children |
 | a log record carries `x-request-id` | baggage promotion or the `slogbaggage` wrapper missing |
+
+The two tree assertions are the ones worth reading twice. "client and server share a trace
+id" passes on a forked trace, because a forked trace still carries the right id —
+the id is inherited from the remote span, which is exactly the bug. Only the
+parent/child relation distinguishes the two, so the assertions parse the tree
+rather than the ids. Neither is visible in a build, a vet run or a span count: in
+the fork the span count is *lower* by one (the deleted HTTP server span) and
+every other signal, metrics included, is unaffected.
 
 The suite runs the server twice: once on the in-memory repository, and once with
 `data.sql` enabled. The second case exists because the shipped `config.yaml`
