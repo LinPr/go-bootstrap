@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/propagation"
 )
@@ -109,16 +108,20 @@ func OtelMiddleware(operation string) Middleware {
 // request context. It is a Middleware, so it composes with Chain and
 // OtelMiddleware and hands the request to next rather than to a global mux.
 //
-// The incoming "baggage" header is extracted first with the global propagator so
-// members a caller propagated survive. A named header then overwrites a member
-// with the same key — last one wins, which is what a gateway-set header should do.
+// The incoming "baggage" header is extracted first so members a caller propagated
+// survive. A named header then overwrites a member with the same key — last one
+// wins, which is what a gateway-set header should do.
+//
+// Extraction uses propagation.Baggage{}, not the global propagator: the global one
+// also parses traceparent and replaces the current span with the inbound remote
+// one. Run before OtelMiddleware it would hand otelhttp a non-recording span whose
+// TracerProvider is the noop one — otelhttp prefers the tracer from the request
+// context — and the server span would never be created, silently. Baggage is the
+// only thing this middleware is about, so it is the only thing it parses.
 func WithBaggage(headerKeys ...string) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := otel.GetTextMapPropagator().Extract(
-				r.Context(),
-				propagation.HeaderCarrier(r.Header),
-			)
+			ctx := propagation.Baggage{}.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
 
 			members := baggage.FromContext(ctx).Members()
 			for _, key := range headerKeys {
