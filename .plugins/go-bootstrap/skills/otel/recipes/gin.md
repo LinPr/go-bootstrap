@@ -1,8 +1,8 @@
 # Recipe: gin
 
 The `gin` module does **one** thing: it turns selected request headers into baggage
-and re-injects the propagator into the request context. It does not create spans.
-Pair it with `otelgin` for tracing.
+on the request context. It does not create spans. Pair it with `otelgin` for
+tracing.
 
 ## Wiring
 
@@ -24,27 +24,36 @@ version if it has one; otherwise pick it against the service's dependencies with
 `bash scripts/pick_version.sh go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin github.com/gin-gonic/gin`. Fallback pins (v0.72.0 `@main`,
 v0.63.0 `@go-1.23`) are in `references/versions.md`.
 
-**Order matters, and the baggage helper goes first.** `WithOtelBaggageFromHeader`
-calls the global propagator's `Extract`, which is
-`trace.ContextWithRemoteSpanContext` — it *replaces* whatever span is in the
-context. Registered after `otelgin`, it overwrites the SERVER span with the
-inbound remote one, and every span the handler creates afterwards becomes a
-**sibling** of the SERVER span instead of its child. The trace still exports, the
-spans still share a trace id, and no build or test fails; the tree is just wrong.
-`WithOtelBaggageFromHeader` also `Inject`s, so downstream headers carry the
-current trace and the full baggage set. See `references/context.md` "One Extract
-per process" for the mechanism and for what to do when the order is already set.
+**The registration order does not affect the trace**, and that is a property of the
+helper, not of gin. `WithOtelBaggageFromHeader` extracts with
+`propagation.Baggage{}`, which parses the `baggage` header and touches no span
+context, so it cannot replace the SERVER span `otelgin` created however the two are
+ordered. `WithOtelBaggageFromHeader` still `Inject`s with the global propagator, so
+downstream headers carry the current trace and the full baggage set; when the context
+holds no valid span `Inject` writes no `traceparent` and the inbound header survives.
 
-The order above is the **gin** answer, and gin only. `otelgin` always takes the
-global tracer provider, so a helper that extracted first merely forks the trace.
-`otelhttp` does not: it prefers a tracer carried in the request context, so a
-baggage helper registered *before* it hands `otelhttp` a `nonRecordingSpan` whose
+The helper order above is still what you want, for a different reason: the logging
+bridge reads members off the context, so baggage must be promoted before a handler
+that logs. That is a logging-order constraint, not a tracing one.
+
+An older copy of this recipe said the helper **had** to go first, because it used
+the global propagator's `Extract` — which is
+`trace.ContextWithRemoteSpanContext` and *replaces* whatever span is in the context.
+Registered after `otelgin` that overwrote the SERVER span with the inbound remote
+one, making every span the handler created a **sibling** of the SERVER span instead
+of its child. Nothing failed: the spans exported and shared a trace id, the tree was
+just wrong. If you are integrating into a service whose helper predates the fix,
+check `references/context.md` "One Extract per process" — the fix is to change the
+extract, not to reorder.
+
+This is the **gin** answer, and gin only. `otelhttp` is worse than gin: it prefers a
+tracer carried in the request context, so a helper registered *before* it that
+extracts with the global propagator hands `otelhttp` a `nonRecordingSpan` whose
 `TracerProvider()` is the noop one, and the SERVER span is never created at all.
 Copying this snippet into a `net/http` service therefore deletes the server span
-instead of forking it. On `net/http`, extract baggage only
-(`propagation.Baggage{}.Extract`) and leave the order alone — see
-`references/context.md`, "On net/http the SERVER span can vanish instead of
-forking".
+instead of forking it. On `net/http`, extract baggage only — which `bshttp.WithBaggage`
+now does — and leave the order alone. See `references/context.md`, "On net/http the
+SERVER span can vanish instead of forking".
 
 ## What it does with each header
 

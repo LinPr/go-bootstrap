@@ -262,7 +262,7 @@ These are baggage/logging/metrics helpers only. They do not create spans; use
 ## `gin`
 
 ```go
-func WithOtelBaggageFromHeader(header ...string) gin.HandlerFunc
+func WithOtelBaggageFromHeader(headers ...string) gin.HandlerFunc
 ```
 
 Does not create spans. Pair with `otelgin`.

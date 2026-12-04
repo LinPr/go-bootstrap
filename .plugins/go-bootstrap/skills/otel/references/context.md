@@ -116,10 +116,10 @@ created.
 1. **A baggage/header helper registered after the span middleware.** The helper
    looks like it only reads headers, but its `Extract` writes the remote span
    context back and the middleware after it sees the wrong current span. In this
-   repository that is `bsgin.WithOtelBaggageFromHeader` (`c.Request =
+   repository that was `bsgin.WithOtelBaggageFromHeader` (`c.Request =
    c.Request.WithContext(ctx)`) and `bshttp.WithBaggage` (`next.ServeHTTP(w,
-   r.WithContext(ctx))`). Both are fixed by registering them **before** the span
-   middleware.
+   r.WithContext(ctx))`). Both now extract baggage only, which is what makes them
+   correct in either position; see "The fixes" below.
 2. **A defensive `Extract` in the business layer** — in a dispatcher, an action
    runner, a middleware someone added "so the trace propagates". It runs after the
    span exists, so it forks every span below it. Delete it; the context it was
@@ -184,9 +184,11 @@ ctx := propagation.Baggage{}.Extract(ctx, propagation.HeaderCarrier(r.Header))
 
 This makes the helper order-independent — verified: with it, wiring
 `WithOtelBaggageFromHeader` before *or* after `otelgin` produces the same correct
-tree, and it is what brings `otelhttp`'s SERVER span back. Use it for gRPC, where
-ordering is not available, and for net/http, where the wrong order deletes the
-span.
+tree, and it is what brings `otelhttp`'s SERVER span back. All three helpers in this
+repository do it now: `bsgin.WithOtelBaggageFromHeader`, `bshttp.WithBaggage`, and
+`bsgrpc.UnaryServerBaggageInterceptor` / `StreamServerBaggageInterceptor`. Use it for
+gRPC, where ordering is not available, and for net/http, where the wrong order
+deletes the span.
 
 **Save and restore** when the `Extract` is genuinely needed — the helper must see
 the remote span context, or the code is not yours to change:
