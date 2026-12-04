@@ -208,9 +208,9 @@ can be regenerated. The name is fixed, not per-run: a second integration overwri
 first rather than accumulating files nobody reads. The file is gitignored, because it
 describes one run and is not a source asset.
 
-Gate: the report exists, and the user has read the finding groups — ask that as a
-question (`已读，继续` / `展开某一组`), not as an instruction to read a file; the gate
-shape is under "Asking for a decision" in `SKILL.md`. The integration
+Gate: the report exists and the findings were printed in the conversation. **Do not ask
+the user to confirm they read them** — print the groups and continue to Phase 9 in the
+same turn, because Phase 9 is where the decisions about them are made. The integration
 is unlikely to be fully conformant on the first pass, so the final step is always
-to hand over the list of deferred findings — the next phase is the user's
-decision, not yours.
+to hand over the list of deferred findings; the decisions are the user's, the
+turn is not.

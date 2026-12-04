@@ -7,10 +7,25 @@ when_to_use: The repo imports or should import github.com/LinPr/go-bootstrap/ote
 # Integrate OpenTelemetry with go-bootstrap
 
 You are wiring an **existing Go service** to `github.com/LinPr/go-bootstrap`. Work in
-phases. Each phase ends in a gate; do not start the next phase until it passes. After
-Phase 2, write no code until the user approves the plan — and ask for that approval with
-the question tool, not by ending the turn on a sentence that waits to be answered
-("Asking for a decision").
+phases. Each phase ends in a gate; **passing a gate is permission to continue, not a
+reason to ask**. When the only open question is "shall I do the next phase", do it — the
+gate passed, so proceed in the same turn. Phase 2 is the one hard stop: write no code
+until the user approves the plan, and ask for that approval with the question tool
+rather than ending the turn on a sentence that waits to be answered ("Asking for a
+decision").
+
+The distinction the rest of this skill relies on:
+
+| The open question | What to do |
+| --- | --- |
+| "Shall I continue to the next phase?" | **Continue.** Never ask: the gate passing is the answer |
+| A scope or design decision only the user can make | Ask, as a question with options |
+| A risk that needs their acceptance, or an invasive step | Ask, as a question with options |
+
+Gates exist to catch failure, not to schedule check-ins. A phase whose gate passed and
+that then prints "批准后开始 Phase 4" has turned a passing test into a prompt, and the
+user pays a turn for every gate in a nine-phase run. Stop only where the answer can
+change what the next phase writes.
 
 The integration has three parts, all mandatory:
 
@@ -156,7 +171,10 @@ dependencies, not version directories, and does not need to be involved.
     it needs next. A finding the user has to reconstruct from a paragraph has not been
     reported, however accurate the paragraph is. **A phase that needs a decision asks
     for it as a question with options** — a gate that ends on "批准后开始 Phase 3" and
-    waits for the user to type a reply is a stall, not a gate.
+    waits for the user to type a reply is a stall, not a gate. **A phase that does not
+    need a decision does not stop**: a passed gate is permission to run the next phase,
+    so run it. Neither shape is optional — stopping to ask "shall I continue" is the
+    same stall with a question wrapped around it.
 
 ## Run artifacts
 
@@ -260,7 +278,9 @@ paragraph is the wrong shape for facts that have rows and columns. Four rules:
 - **End with the next action.** What you need from the user, or what happens next, in
   one line. A phase that stops without it leaves them waiting. When the next action is
   a decision, it is a **question with options** ("Asking for a decision"), never a
-  sentence inviting prose.
+  sentence inviting prose. When there is no decision to make, the line says which phase
+  is running next — and you then run it. "Next: Phase 4" followed by the turn ending is
+  the stall this rule exists to prevent.
 
 What each phase prints:
 
@@ -273,7 +293,7 @@ What each phase prints:
 | 3 | the config keys table: key, old value, new value |
 | 4–6 | one gate line per signal, in the form below |
 | 7 | a table of command → result, one row per command that ran |
-| 8 | findings grouped by severity with their counts, the report path, then the read-back question |
+| 8 | findings grouped by severity with their counts, the report path, then straight on to Phase 9 |
 | 9 | only what Phase 2 could not see, plus the deferred items — blocks, twice: blank while asking, filled after |
 | hand-off | the grouped list under "Final hand-off" |
 
@@ -284,6 +304,13 @@ find it without reading around it:
 Phase 4 gate: passed — 7 call sites migrated, 0 left on the old logger
 Phase 5 gate: failed — 2 outbound calls still without a span, listed above
 ```
+
+**A `passed` line is a hand-off to the next phase, not the end of the turn.** Print it,
+then start the next phase in the same turn. Reading `Phase 4 gate: passed` at the top of
+Phase 5's output is the whole transition the user needs; a turn boundary there buys
+nothing and costs a click. Only a `failed` gate stops, and it stops to say what has to
+change — the two cases that fail for want of a decision are the ones in "Asking for a
+decision".
 
 Report what the tool printed, not what you expected it to print. If `detect.sh` says
 `signal_trace=partial`, the table says `partial`; do not soften it to "mostly done".
@@ -312,18 +339,35 @@ second differently-worded version.
 
 ## Asking for a decision
 
-A phase that stops must **ask**, not wait. Printing "批准后开始 Phase 3" and ending the
-turn is a stall: the user has to invent the reply in prose, and the next phase cannot
-tell a yes from a question about the plan. Every gate that needs a human answer is a
-**question with options**, asked with the question tool, so the answer is one click and
-arrives in a shape the next phase can act on.
+A phase that must stop has to **ask**, not wait. Printing "批准后开始 Phase 3" and ending
+the turn is a stall: the user has to invent the reply in prose, and the next phase
+cannot tell a yes from a question about the plan. Every gate that needs a human answer
+is a **question with options**, asked with the question tool, so the answer is one click
+and arrives in a shape the next phase can act on.
+
+**But most gates are not one of these.** A gate that passed is a statement about the
+work, not a question to the user. The rule that follows from it is:
+
+- **Continue by default.** If nothing in the phase revealed a decision only the user can
+  make, run the next phase in the same turn. Do not ask "shall I proceed", and do not
+  print a gate line and stop — a gate line at the top of the next phase's output is the
+  whole report it needs.
+- **Ask only what changes what the next phase writes.** Scope (which signals, which
+  headers, which clients), an approval that unlocks code, an invasive step (a metric
+  rename, raising the `go` directive), and a risk the user must accept. If the answer
+  cannot change the next phase's work, it is not a question — it is a check-in, and
+  check-ins are what this section exists to stop.
 
 | Gate | What is asked | Shape |
 | --- | --- | --- |
 | Phase 2 scope | signals, headers, depth, exporter, structure candidates | one question per decision; multi-select when the answer is a set |
 | Phase 2 approval | the plan, the risks, the structure decisions | single-select, two options |
-| Phase 8 read-back | whether the finding groups were read | single-select, two options |
 | Phase 9 | now / follow-up / not at all, per item | one question per item |
+
+Every other gate — Phases 0, 1, 3, 4–6, 7, 8 — has **no question**. It prints its gate
+line and continues. Phase 8's read-back is not an exception: the findings were printed
+in the conversation, so the user has already read them by the time Phase 9's questions
+arrive, and asking them to confirm it buys a turn and answers nothing.
 
 Rules for the approval gates:
 
@@ -675,6 +719,12 @@ answer was to approve. Do not end the message on "批准后开始 Phase 3" and w
 A structure candidate left with no decision blocks the gate — `后续跟进` is a decision,
 silence is not, and a plan approved with a blank in it does not pass.
 
+**Once the answer is to approve, Phase 3 runs immediately in the same turn.** This is
+the only gate whose passing produces a code-writing run, so it is also the one place the
+user expects the work to start without being asked a second time. Phases 3 to 9 then run
+gate to gate without further check-ins — the questions in Phase 9 are the next ones the
+user sees.
+
 ## Phase 3 — Configure and initialize, without a wrapper
 
 `main` calls `bsotel.NewOtelProviders` directly, once. **Do not generate an
@@ -924,10 +974,11 @@ by hand. If weaver cannot run, report it as not run with the reason. **Never wri
 conformance result you did not measure.**
 
 Gate: `<docs>/otel-conformance-report.md` exists under its fixed name, says honestly
-whether weaver ran, and the user has read the finding groups — ask that as a question
-(`已读，继续` / `展开某一组`), not as an instruction to go read a file. Then run the
-cleanup block from "Run artifacts" — except on weaver exit `1`, where the log is the
-evidence.
+whether weaver ran, and the findings were printed in the conversation grouped by
+severity. **Then continue to Phase 9 in the same turn** — the findings are in front of
+the user, and Phase 9 is where they decide about them, so a "did you read it?" prompt
+here only adds a turn. Run the cleanup block from "Run artifacts" — except on weaver
+exit `1`, where the log is the evidence.
 
 Print the findings in the conversation, grouped by severity, as counts first and rows
 second — the user is deciding whether this run is good enough, and that is a question
