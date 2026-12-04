@@ -77,3 +77,173 @@ grep -rn --include='*.go' --exclude='*_test.go' -E 'context\.(Background|TODO)\(
 Every remaining hit must be a shutdown path written as
 `context.WithoutCancel(ctx)` plus a timeout, or code with no request at all
 (startup, a background worker's root). List the ones you kept in the hand-off.
+
+## One Extract per process
+
+A trace can be broken while every gate stays green: the spans export, they share a
+trace id, `verify_trace.py` reports a healthy `spans=5`, and the tree in the
+collector is still wrong. This is that failure.
+
+### Why
+
+The W3C propagator's `Extract` does not *annotate* a context with remote context —
+it **replaces the current span**:
+
+```go
+// go.opentelemetry.io/otel/propagation/trace_context.go
+func (tc TraceContext) Extract(ctx context.Context, carrier TextMapCarrier) context.Context {
+    sc := tc.extract(carrier)
+    if !sc.IsValid() {
+        return ctx
+    }
+    return trace.ContextWithRemoteSpanContext(ctx, sc) // replaces, does not add
+}
+```
+
+So the ordering rule is not "extract early" but **"extract exactly once, in the
+middleware that creates the SERVER span"** — `otelgin.Middleware`,
+`otelhttp.NewHandler`, `otelgrpc.NewServerHandler`. Those already extract; every
+later `Extract` in the same process is a second parse that overwrites the span they
+created.
+
+| When the ctx reaches `tracer.Start` | Action span's parent | Trace tree |
+| --- | --- | --- |
+| before any second `Extract` | the SERVER span | chain ✅ |
+| after a second `Extract` | the upstream remote span | siblings ❌ |
+
+### The two shapes it takes
+
+1. **A baggage/header helper registered after the span middleware.** The helper
+   looks like it only reads headers, but its `Extract` writes the remote span
+   context back and the middleware after it sees the wrong current span. In this
+   repository that is `bsgin.WithOtelBaggageFromHeader` (`c.Request =
+   c.Request.WithContext(ctx)`) and `bshttp.WithBaggage` (`next.ServeHTTP(w,
+   r.WithContext(ctx))`). Both are fixed by registering them **before** the span
+   middleware.
+2. **A defensive `Extract` in the business layer** — in a dispatcher, an action
+   runner, a middleware someone added "so the trace propagates". It runs after the
+   span exists, so it forks every span below it. Delete it; the context it was
+   given already carries the span.
+
+`gRPC` has a third shape with no ordering fix: `StatsHandler.TagRPC` runs before
+the interceptor chain, so `otelgrpc` always creates the SERVER span before any
+`UnaryServerInterceptor` can run. A baggage interceptor that extracts with the
+global composite propagator therefore *always* forks, whatever the interceptor
+order. Reorder nothing; change the extract (see below).
+
+### On net/http the SERVER span can vanish instead of forking
+
+The fork is the mild version. On `net/http` the same second `Extract` can delete
+the SERVER span outright, and nothing reports it. `otelhttp` prefers a tracer
+carried *in the request context* over the global provider:
+
+```go
+// otelhttp@v0.72.0/handler.go:112-120 — note r.Context(), not the extracted ctx
+tracer := h.tracer
+if tracer == nil {
+    if span := trace.SpanFromContext(r.Context()); span.SpanContext().IsValid() {
+        tracer = newTracer(span.TracerProvider())
+    } else {
+        tracer = newTracer(otel.GetTracerProvider())
+    }
+}
+```
+
+A helper registered *before* `otelhttp` that extracts with the global propagator
+puts a `nonRecordingSpan` on `r.Context()` — `ContextWithRemoteSpanContext` wraps
+the remote `SpanContext` in `nonRecordingSpan`, which embeds `noopSpan`, so
+`TracerProvider()` returns the **noop** provider. `otelhttp` then builds its tracer
+from that and every span it starts is dropped. Observed on this repository's own
+example: 17 spans exported, `SpanKind=2` only for gRPC, `GET /orders/{id}` never
+appears, and the HTTP metrics are present because `MeterProvider` comes from
+`otel.GetMeterProvider()` unconditionally. The client's `HTTP GET` span was
+exported and had no server counterpart, which is the easiest way to spot it.
+
+`otelgin` and `otelgrpc` do not do this — they always take the global provider — so
+the disappearance is specific to `otelhttp`. Do not generalize the symptom; check
+which instrumentation package you are wiring.
+
+Consequence for the order-of-registration advice above: on `net/http`, putting the
+baggage helper first is what *causes* the missing SERVER span, so reordering is not
+the fix there — extract baggage only, and the order stops mattering on all three
+transports.
+
+### The fixes
+
+Use the first one. It is the only one that works on every transport, and the only
+one whose correctness does not depend on registration order. All were verified
+against `otelgin`, `otelhttp` and `otelgrpc`.
+
+**Extract baggage only.** A helper whose job is baggage has no reason to parse
+`traceparent`, and `propagation.Baggage{}` touches no span context:
+
+```go
+// instead of otel.GetTextMapPropagator().Extract(...)
+ctx := propagation.Baggage{}.Extract(ctx, propagation.HeaderCarrier(r.Header))
+```
+
+This makes the helper order-independent — verified: with it, wiring
+`WithOtelBaggageFromHeader` before *or* after `otelgin` produces the same correct
+tree, and it is what brings `otelhttp`'s SERVER span back. Use it for gRPC, where
+ordering is not available, and for net/http, where the wrong order deletes the
+span.
+
+**Save and restore** when the `Extract` is genuinely needed — the helper must see
+the remote span context, or the code is not yours to change:
+
+```go
+cur := trace.SpanFromContext(ctx)
+ctx = otel.GetTextMapPropagator().Extract(ctx, carrier)
+ctx = trace.ContextWithSpan(ctx, cur)   // put the SERVER span back
+```
+
+Verified on the gRPC path: the handler's span hangs off the SERVER span again.
+
+**Reorder** only to put the baggage helper *after* the span middleware, and only
+as a stop-gap. It fixes the sibling fork on gin and gRPC-style reordering cases,
+but on net/http a helper moved to the outside is exactly what deletes the SERVER
+span, so reordering the `WithBaggage`/`OtelMiddleware` pair is not a fix — it
+swaps one silent defect for another. Change the extract instead.
+
+### The grep (Phase 5 gate)
+
+```bash
+grep -rn --include='*.go' --exclude='*_test.go' \
+  -E '(GetTextMapPropagator|Propagators)\(?\)?\.Extract|\.Extract\(' . \
+  | grep -viE '(_test\.go|/main\.go)'
+```
+
+Every hit is a candidate and must be justified in one line:
+
+| Where it is | Verdict |
+| --- | --- |
+| inside the span-creating middleware's own package | expected, it is the one parse |
+| a baggage/header helper | change it to `propagation.Baggage{}.Extract`, or register it before the span middleware |
+| a business-layer function that received `ctx` from a handler | **delete it** — the ctx already carries the span |
+
+More than one `Extract` on the inbound path of a request is the defect, not the
+count of files.
+
+The span count is not a substitute for this grep. A **missing** SERVER span and a
+**forked** one both leave `verify_trace.py`'s `spans=N` looking reasonable, so run
+the grep and read the tree; do not infer the shape from the total.
+
+### Reading the tree
+
+A forked trace is visible without a collector: for the request, the span the
+handler created must have the SERVER span as its parent, not the remote span the
+caller sent. The rule from the incident is worth repeating verbatim — **只看 child
+的 parent 是否等于本进程期望的那个 span**. "CLIENT with a SERVER underneath" is
+correct cross-process parenting, not a fork; two spans sharing an *upstream* parent
+is the fork.
+
+Two more shapes worth naming, because both look healthy in a span count:
+
+- **A CLIENT span with no SERVER span.** The peer exported nothing, or — on
+  net/http — this process dropped its own SERVER span as described above. Look for
+  the SERVER span by `SpanKind` first; do not assume the peer is at fault.
+- **A SERVER span whose parent is itself remote, with no CLIENT above it in the
+  capture.** That is normal when the caller is a process the capture does not
+  include. It is only suspicious when the same capture also contains the caller's
+  CLIENT span.
+

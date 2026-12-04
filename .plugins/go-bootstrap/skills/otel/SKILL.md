@@ -126,7 +126,17 @@ dependencies, not version directories, and does not need to be involved.
    `bsotel`, `bshttp`, `bsgrpc`, `bsgin`, `bsresty`, `bslogbaggage`.
 6. **`ctx` is the trace.** Every span and trace-linked log comes from the context
    passed in; `context.Background()` in a request path produces orphan telemetry that
-   looks correct in isolation. Read `references/context.md` before Phase 5.
+   looks correct in isolation. **Exactly one `Extract` per process, in the middleware
+   that creates the SERVER span** — `Extract` is `trace.ContextWithRemoteSpanContext`,
+   so it *replaces* the current span rather than annotating the context, and a second
+   one (a baggage helper registered after the span middleware, a defensive `Extract`
+   in a dispatcher) silently turns every deeper span into a sibling of the SERVER span
+   while every build, vet and test still passes. On `net/http` the same mistake is
+   worse: `otelhttp` prefers a tracer from the request context, so a baggage helper
+   that extracted first hands it a noop provider and the SERVER span is never created
+   — no error, no span, metrics still exported. Read `references/context.md` — "One
+   Extract per process", "On net/http the SERVER span can vanish instead of forking",
+   and "The grep" — before Phase 5.
 7. **Never instrument a library the user has not approved.** No recipe means ask in
    Phase 2; never swap in a lookalike package.
 8. **Do not touch unrelated code.** No renames, no formatting sweeps, no upgrades
@@ -817,17 +827,27 @@ rename checklist are in `references/migration.md`. When metrics are disabled, ch
 nothing — existing Prometheus instruments, registration and `/metrics` stay as they are.
 
 Gate: no `context.Background()` / `context.TODO()` left in non-`main` packages except
-shutdown paths (`references/context.md` has the grep), then one request end to end:
+shutdown paths, **and one `Extract` per inbound path** — both greps are in
+`references/context.md`. Then one request end to end:
 
 ```bash
 python3 scripts/verify_trace.py /tmp/otel-run.log \
-  --require-log --require-server-span --require-client-span
+  --require-log --require-server-span --require-client-span --require-parented
 ```
 
-Exit 0: a server and a client span share a trace, spans are linked, and a log carries
-the trace id. `shared_server_client_traces=0` means an outbound call dropped the ctx.
+Exit 0: a server and a client span share a trace, spans are linked, a log carries
+the trace id, and no span is a sibling of the SERVER span it should hang under.
+`shared_server_client_traces=0` means an outbound call dropped the ctx;
+`forked_spans=1` means something extracted the traceparent a second time
+(`references/context.md` "One Extract per process").
 
-Print the gate line and the script's own counters — `spans=… shared_server_client_traces=…`
+The script cannot see a span that was never created, so read `server_spans=` against
+the transports you wired: a `net/http` service whose baggage helper extracted before
+`otelhttp` loses its SERVER span outright while `spans=` still looks healthy. Every
+transport you instrumented must contribute a server span; if one did not, see
+`references/context.md` "On net/http the SERVER span can vanish instead of forking".
+
+Print the gate line and the script's own counters — `spans=… shared_server_client_traces=… forked_spans=…`
 — as they printed. When a gate fails, lead with the failing line and list the offending
 call sites as rows, `file:line | what is missing`; do not describe them in a paragraph
 the user has to parse into locations.

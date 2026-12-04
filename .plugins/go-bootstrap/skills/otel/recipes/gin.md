@@ -14,8 +14,8 @@ import (
 
 router := gin.New()
 router.Use(
-    otelgin.Middleware("orders-api"),                     // creates the server span
     bsgin.WithOtelBaggageFromHeader(logBaggageMembers...), // the Phase 2 answer, a literal
+    otelgin.Middleware("orders-api"),                      // creates the server span
 )
 ```
 
@@ -24,9 +24,27 @@ version if it has one; otherwise pick it against the service's dependencies with
 `bash scripts/pick_version.sh go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin github.com/gin-gonic/gin`. Fallback pins (v0.72.0 `@main`,
 v0.63.0 `@go-1.23`) are in `references/versions.md`.
 
-Order matters: `otelgin` first, so the span exists before baggage is built on the
-enriched context. `WithOtelBaggageFromHeader` also calls `Inject`, so downstream
-headers carry the current trace and the full baggage set.
+**Order matters, and the baggage helper goes first.** `WithOtelBaggageFromHeader`
+calls the global propagator's `Extract`, which is
+`trace.ContextWithRemoteSpanContext` — it *replaces* whatever span is in the
+context. Registered after `otelgin`, it overwrites the SERVER span with the
+inbound remote one, and every span the handler creates afterwards becomes a
+**sibling** of the SERVER span instead of its child. The trace still exports, the
+spans still share a trace id, and no build or test fails; the tree is just wrong.
+`WithOtelBaggageFromHeader` also `Inject`s, so downstream headers carry the
+current trace and the full baggage set. See `references/context.md` "One Extract
+per process" for the mechanism and for what to do when the order is already set.
+
+The order above is the **gin** answer, and gin only. `otelgin` always takes the
+global tracer provider, so a helper that extracted first merely forks the trace.
+`otelhttp` does not: it prefers a tracer carried in the request context, so a
+baggage helper registered *before* it hands `otelhttp` a `nonRecordingSpan` whose
+`TracerProvider()` is the noop one, and the SERVER span is never created at all.
+Copying this snippet into a `net/http` service therefore deletes the server span
+instead of forking it. On `net/http`, extract baggage only
+(`propagation.Baggage{}.Extract`) and leave the order alone — see
+`references/context.md`, "On net/http the SERVER span can vanish instead of
+forking".
 
 ## What it does with each header
 

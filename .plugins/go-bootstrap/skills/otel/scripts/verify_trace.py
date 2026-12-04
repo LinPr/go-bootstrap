@@ -95,6 +95,12 @@ def main():
         help="require a client span sharing a trace id with a server span",
     )
     ap.add_argument(
+        "--require-parented",
+        action="store_true",
+        help="require every non-server span to hang off a span this process emitted, "
+        "i.e. fail when a second Extract forked the trace",
+    )
+    ap.add_argument(
         "--min-spans",
         type=int,
         default=0,
@@ -154,6 +160,26 @@ def main():
     print(f"client_spans={sum(1 for s in live_spans if s['kind'] == KIND_CLIENT)}")
     print(f"shared_server_client_traces={len(server_traces & client_traces)}")
 
+    # A forked trace: a span *this process emitted* ends up parented by the inbound
+    # remote span, because something extracted traceparent a second time after the
+    # SERVER span already existed. The upstream process is not in this capture, so
+    # its span id is absent from the file while every span this process created is
+    # present — that is the whole test. A SERVER span with an absent parent is
+    # normal (that is the one legitimate parse), so it is exempt.
+    forked = []
+    for trace, group in by_trace.items():
+        if not any(s["kind"] == KIND_SERVER for s in group):
+            continue
+        ids = {s["span"] for s in group}
+        for span in group:
+            if span["kind"] == KIND_SERVER:
+                continue
+            parent = span["parent_span"]
+            if not parent or parent == "0" * 16 or parent in ids:
+                continue
+            forked.append(span)
+    print(f"forked_spans={len(forked)}")
+
     if args.require_log and not live_logs:
         print("error=no log record carries a non-zero trace id")
         print("hint=use slog.InfoContext(ctx, ...) / zapsugar.Infow(ctx, ...)")
@@ -167,6 +193,17 @@ def main():
     if args.require_client_span and not (server_traces & client_traces):
         print("error=no client span shares a trace with a server span")
         print("hint=an outbound call dropped the context, so it started a new trace")
+        return 1
+
+    if args.require_parented and forked:
+        for span in forked[:5]:
+            print(
+                f"error=span {span['name']!r} hangs off {span['parent_span']}, "
+                "a span this process never emitted, while its trace has a server span"
+            )
+        print("hint=a second Extract replaced the SERVER span with the inbound remote one,")
+        print("hint=so every span below it became a sibling of the SERVER span")
+        print('hint=read references/context.md, "One Extract per process"')
         return 1
 
     if args.min_spans:

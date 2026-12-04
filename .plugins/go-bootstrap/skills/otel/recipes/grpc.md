@@ -36,6 +36,16 @@ v0.63.0 `@go-1.23`) are in `references/versions.md`.
 Interceptor order: baggage before logging. The baggage interceptor enriches the
 context, so the logging interceptor logs the enriched trace.
 
+**Here the interceptor order cannot fix the trace.** `grpc-go` runs
+`StatsHandler.TagRPC` before the unary interceptor chain, so `otelgrpc` always
+creates the SERVER span first; `UnaryServerBaggageInterceptor`'s `Extract` then
+replaces it with the inbound remote span, and every span the handler creates
+becomes a **sibling** of the SERVER span. Reordering the interceptors does not
+help — the stats handler is not in that chain. Unlike `bsgin`, this library's
+interceptor extracts with the *global composite* propagator, so the fix is either
+`extractBaggageOnly` (below) or save-and-restore. Both are in
+`references/context.md` "One Extract per process".
+
 ## Client
 
 ```go
