@@ -8,7 +8,9 @@ when_to_use: The repo imports or should import github.com/LinPr/go-bootstrap/ote
 
 You are wiring an **existing Go service** to `github.com/LinPr/go-bootstrap`. Work in
 phases. Each phase ends in a gate; do not start the next phase until it passes. After
-Phase 2, write no code until the user approves the plan.
+Phase 2, write no code until the user approves the plan — and ask for that approval with
+the question tool, not by ending the turn on a sentence that waits to be answered
+("Asking for a decision").
 
 The integration has three parts, all mandatory:
 
@@ -139,7 +141,9 @@ dependencies, not version directories, and does not need to be involved.
 10. **Report in the shapes under "Reporting in the conversation".** Enumerable facts go
     in tables, gate results go in one line each, and every phase that stops says what
     it needs next. A finding the user has to reconstruct from a paragraph has not been
-    reported, however accurate the paragraph is.
+    reported, however accurate the paragraph is. **A phase that needs a decision asks
+    for it as a question with options** — a gate that ends on "批准后开始 Phase 3" and
+    waits for the user to type a reply is a stall, not a gate.
 
 ## Run artifacts
 
@@ -241,7 +245,9 @@ paragraph is the wrong shape for facts that have rows and columns. Four rules:
   call sites, findings, decisions — is a table. Prose is for what a table cannot carry:
   why a choice was made, what it costs.
 - **End with the next action.** What you need from the user, or what happens next, in
-  one line. A phase that stops without it leaves them waiting.
+  one line. A phase that stops without it leaves them waiting. When the next action is
+  a decision, it is a **question with options** ("Asking for a decision"), never a
+  sentence inviting prose.
 
 What each phase prints:
 
@@ -250,11 +256,11 @@ What each phase prints:
 | −1 | `installed=… marketplace=…`, then one line: current, stale, or unverified |
 | 0 | the detection table, then the delta table with real values filled in |
 | 1 | one row per module: `otel@<pseudo-version>`, and the `go` directive before → after |
-| 2 | the 变更 table, the result paragraph, the 风险 table, and the structure decisions |
+| 2 | the 变更 table, the result paragraph, the 风险 table, the structure decisions, then the approval question |
 | 3 | the config keys table: key, old value, new value |
 | 4–6 | one gate line per signal, in the form below |
 | 7 | a table of command → result, one row per command that ran |
-| 8 | findings grouped by severity with their counts, and the report path |
+| 8 | findings grouped by severity with their counts, the report path, then the read-back question |
 | 9 | only what Phase 2 could not see, plus the deferred items — blocks, twice: blank while asking, filled after |
 | hand-off | the grouped list under "Final hand-off" |
 
@@ -290,6 +296,45 @@ Same fields, same order, same numbering, read top to bottom needing no horizonta
 space. Use the table when the answer is a word per cell and the block when it is a
 sentence. Either way the report copies what you printed — one list written once, not a
 second differently-worded version.
+
+## Asking for a decision
+
+A phase that stops must **ask**, not wait. Printing "批准后开始 Phase 3" and ending the
+turn is a stall: the user has to invent the reply in prose, and the next phase cannot
+tell a yes from a question about the plan. Every gate that needs a human answer is a
+**question with options**, asked with the question tool, so the answer is one click and
+arrives in a shape the next phase can act on.
+
+| Gate | What is asked | Shape |
+| --- | --- | --- |
+| Phase 2 scope | signals, headers, depth, exporter, structure candidates | one question per decision; multi-select when the answer is a set |
+| Phase 2 approval | the plan, the risks, the structure decisions | single-select, two options |
+| Phase 8 read-back | whether the finding groups were read | single-select, two options |
+| Phase 9 | now / follow-up / not at all, per item | one question per item |
+
+Rules for the approval gates:
+
+- **Two options, never one.** `批准，开始 Phase 3` marked as the recommendation, and
+  `我需要调整` with freeform input left enabled — the adjustment is the part you cannot
+  enumerate. A lone `批准` option is a dead end for the user who disagrees, and they end
+  up typing prose anyway.
+- **Ask in the same message that prints the material.** Not the summary as prose here
+  and the question later: the 变更 table, the 风险 table and the options are one
+  message, so the user reads and answers in one place without scrolling back.
+- **A gate with an unmet condition is not asked.** If a structure candidate still has
+  no decision, ask that one instead — approving a plan with a blank in it is exactly
+  what the gate exists to prevent.
+- **Echo the answer.** Once the question returns, print the decisions in the shape the
+  phase promised — the filled blocks, the filled `决策` lines, the gate line. The
+  selected label is an input, not a report; the report still has to be written.
+- **Batch them.** When the tool takes a list of questions, ask the Phase 2 set in one
+  call. Five round trips for five answers the user can give in one sitting is worse
+  interaction, not more careful.
+
+If no question tool is available — a plain chat client, a scripted or non-interactive
+run — print the same options as a numbered list with the same labels and wait for a
+number. Do not fall back to a prose prompt: the options are the decision, and dropping
+them drops what the user needs to choose.
 
 ## Phase 0 — Detect (read only)
 
@@ -425,6 +470,8 @@ against what `go get` installed.
 Use the question tool, **one decision per question**, multi-select when the answer is
 a set. Give every member of a set its own option and never merge two into one line
 ("logs + traces"): a bundled option hides the trade-off and cannot be half-accepted.
+Ask them all in one call — see "Asking for a decision" for the gate shape and for what
+to do when no question tool exists.
 
 Mark a recommendation on the individual option it applies to — `(推荐)` after that
 option's label — never on a combined row. Preselect exactly the recommended options
@@ -590,9 +637,30 @@ one silently, and never leave the column blank. If `Impact` will not fit in a ph
 some row, use the block form from "When a table will not fit" rather than letting the
 table wrap — the point of the column is that it can be scanned.
 
+### Approving the plan
+
+After the summary is printed, ask for approval **as a question in that same message**:
+
+```
+question: 这份计划可以执行吗？（变更 4 项，风险 2 项需要你确认）
+options:
+  ✓ 批准，开始 Phase 3        (recommended)
+    我需要调整
+```
+
+`我需要调整` keeps freeform input enabled — what needs adjusting is the one thing the
+skill cannot enumerate. Resolve the adjustment, rewrite the plan, ask again; do not
+start Phase 3 on a partial yes.
+
+A row of the 风险 table marked `Needs your answer? = yes` is a **separate question per
+row**, asked in the same call, before this one. The plan approval is not a place to
+sweep up undecided risks.
+
 Gate: the plan file exists, the summary, risks and structure decisions were printed,
-and the user approved. A structure candidate left with no decision blocks the gate —
-`后续跟进` is a decision, silence is not.
+the approval was **asked as a question** (`批准，开始 Phase 3` / `我需要调整`), and the
+answer was to approve. Do not end the message on "批准后开始 Phase 3" and wait for prose.
+A structure candidate left with no decision blocks the gate — `后续跟进` is a decision,
+silence is not, and a plan approved with a blank in it does not pass.
 
 ## Phase 3 — Configure and initialize, without a wrapper
 
@@ -819,8 +887,10 @@ by hand. If weaver cannot run, report it as not run with the reason. **Never wri
 conformance result you did not measure.**
 
 Gate: `<docs>/otel-conformance-report.md` exists under its fixed name, says honestly
-whether weaver ran, and the user has read the finding groups. Then run the cleanup
-block from "Run artifacts" — except on weaver exit `1`, where the log is the evidence.
+whether weaver ran, and the user has read the finding groups — ask that as a question
+(`已读，继续` / `展开某一组`), not as an instruction to go read a file. Then run the
+cleanup block from "Run artifacts" — except on weaver exit `1`, where the log is the
+evidence.
 
 Print the findings in the conversation, grouped by severity, as counts first and rows
 second — the user is deciding whether this run is good enough, and that is a question
@@ -865,7 +935,9 @@ instrumentation work made it obvious — note it is out of scope, or say nothing
 rule 8 applies until the end.
 
 For each: the current shape, why instrumentation exposed it, the proposed change, its
-cost. Ask: now, follow-up, or not at all.
+cost. Then **ask** it — one question per item, `现在做` / `后续跟进` / `不做，因为…`,
+freeform enabled for the third so the reason is captured — rather than listing the
+items and waiting for a prose reply.
 
 **Print every suggestion in the conversation itself**, as its own block in the reply
 that also asks the questions — the user must see the list without opening the report,
@@ -897,7 +969,8 @@ version.
 
 Gate: every numbered item carries a decision — `now`, `follow-up`, or `no` with the
 reason — no item duplicates a settled Phase 2 decision, and the filled list was printed
-in the conversation.
+in the conversation. Each decision was **asked as a question** in the message that
+printed the blocks, not collected from prose.
 
 ## Final hand-off
 
