@@ -230,6 +230,7 @@ somebody else's leftovers:
 | `/tmp/otel-run.log` | the service's stdout capture for the Phase 4/5/6 gates | delete at the end |
 | the throwaway weaver config (`/tmp/otel-weaver.toml`) | exporter overrides for the harness | delete at the end |
 | `.otel-report/` | `weaver.log`, `live_check.json`, the generated Markdown | delete once the report is copied to `<docs>` |
+| every test written for this run — `*_test.go` files, scratch e2e harnesses, test servers, fixtures, golden captures | proof that the wiring works, not part of the service | delete before the hand-off, after the run passes (below) |
 | `/tmp/weaver.tar.xz`, `/tmp/weaver-x86_64-unknown-linux-musl/` | installer leftovers | delete immediately after `install` |
 | `~/.local/bin/weaver` | the tool itself | **keep** — it is installed, not a run artifact |
 | `<docs>/otel-*.md` | the plan and the report | **keep** |
@@ -239,6 +240,14 @@ rm -rf .otel-report
 rm -f /tmp/otel-run.log /tmp/otel-weaver.toml /tmp/weaver.tar.xz
 rm -rf /tmp/weaver-x86_64-unknown-linux-musl
 ```
+
+**The verification tests go too.** The cases that prove a span is parented, a record
+carries the trace id or a metric is exported earn their place while the run is
+happening; once the gates are green they are code the user never asked for, sitting in
+a test suite that predates this change. Delete them before the hand-off — unless the
+user asked to keep one, in which case it belongs in the service's existing suite, in
+that suite's style, and the hand-off lists it. The default is to delete, and the
+hand-off says what was removed.
 
 The one exception is a run that **failed to measure** (weaver exit `1`): then
 `weaver.log` is the only evidence of why, so keep `.otel-report/` and name the path in
@@ -931,7 +940,9 @@ transport you instrumented must contribute a server span; if one did not, see
 When the service has a test harness, that count belongs in it rather than in one
 person's reading of a log — assert a SERVER span per transport and "no span hangs
 off a parent the capture never emitted". `example/e2e` in `go-bootstrap` is the
-worked version.
+worked version. Write that assertion as a temporary test for this run and delete it
+with the other scratch files, unless the user asked to keep it — the cleanup rules
+are under "Run artifacts".
 
 Print the gate line and the script's own counters — `spans=… shared_server_client_traces=… forked_spans=…`
 — as they printed. When a gate fails, lead with the failing line and list the offending
@@ -978,8 +989,13 @@ go test ./...          # if the service has tests
 go test -race ./...    # services with concurrent handlers
 ```
 
-Gate: all green. A staged run still re-runs the Phase 4/5 gate for signals that were
-`present` at the start — adding one signal must not have changed another.
+Gate: all green, **and the temporary OTel tests are gone**. Delete the run's test files
+after the suite passes, then re-run `go build ./... && go vet ./...`, `go test ./...`
+and `git status --short` — the existing suite must still pass without them, and no
+scratch test may remain as an untracked or staged file. A test the user asked to keep
+is the exception; it lives in the service's suite and appears in the hand-off. A
+staged run still re-runs the Phase 4/5 gate for signals that were `present` at the
+start — adding one signal must not have changed another.
 
 Report the commands as a table, `command | result`, one row each, passing or failing.
 A run where everything passes is four short rows and reads in a glance; a paragraph
@@ -1106,7 +1122,9 @@ evenly among the rest.
 **Housekeeping**
 
 - that the scratch files were removed (`.otel-report/`, the run log, the throwaway
-  config), or where `weaver.log` was kept and why the run could not be measured
+  config, and every test file written for the run), or where `weaver.log` was kept and
+  why the run could not be measured
+- that `go test ./...` still passes after those test files were deleted
 
 **Still open**
 
