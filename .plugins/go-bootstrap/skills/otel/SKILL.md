@@ -424,8 +424,10 @@ Also open `go.mod`, the `main` package and the existing config loader.
 | `present` | wired end to end | run that signal's gate, then say "already integrated" |
 
 `obs_<signal>_enable` is what the user asked for; `signal_*` is what the code does.
-Plan against the difference. `signal_metric=absent` with `native_prometheus>0` is not
-"nothing to do" — it is the Phase 2 metrics decision.
+Plan against the difference. Metrics are push-only: the configured exporter is the whole
+delivery path, and nothing has to be added to the HTTP surface for them. A service with
+`native_prometheus>0` additionally has its own scrape endpoint, and that — not the
+`/metrics` handler — is what needs the Phase 2 question.
 
 - **Never install a boundary twice.** A second `otelhttp.NewHandler` double-counts
   every request; a second `slog.SetDefault` replaces the bridge and drops wrappers
@@ -537,7 +539,9 @@ plan's advice and the user only unticks what they disagree with. The reason for 
 recommendation goes in that option's description.
 
 - **Signals** — multi-select, exactly three options, one per signal: `logs`, `traces`,
-  `metrics`. No combined options; any subset is valid.
+  `metrics`. No combined options; any subset is valid. `metrics` needs no route: the
+  provided meters are pushed to the collector through the same exporter as the other
+  signals, so choosing it never adds `/metrics` to the service.
 - **Go directive** — only when it must change; name the current value.
 - **Request headers on logs** — which headers (request id, tenant id, correlation id)
   go onto every record. Never guess: the name depends on the gateway. Empty is valid.
@@ -550,8 +554,14 @@ recommendation goes in that option's description.
   contrib, each named with who publishes it — as equal options. Otherwise: leave it uninstrumented, a package the team picks and maintains, or
   a thin `otel.Tracer` wrapper — and suggest no third-party package. Whatever the
   user names, confirm its API with `go doc` before using it.
-- **Existing Prometheus metrics** (when `native_prometheus>0`) — may names change?
-  A rename breaks dashboards and alerts, so it needs an explicit yes.
+- **Existing Prometheus metrics** (only when `native_prometheus>0` or the service
+  already registers a `/metrics` handler) — how the existing instruments and the OTel
+  metrics should coexist. One question, four options: keep the Prometheus instruments
+  as they are (OTel metrics go to the collector only), mirror them into OTel as well,
+  move them to OTel keeping their existing names, or move and rename them to the
+  conventions. A rename breaks dashboards and alerts, so it needs an explicit yes;
+  "keep as they are" is the recommendation. Never add or ask about a `/metrics` route
+  for a service that has none — that is the service's scrape setup, not this change.
 - **Production exporter** per signal — `http` or `grpc`, and the collector address. If
   unknown, plan `http` with a placeholder that must be filled before deploy.
 
@@ -581,7 +591,7 @@ The four `detect.sh` counters map to one candidate each; ask about the ones abov
 | `http_clients_constructed` | N clients built the same way → one shared constructor that installs the otel `Transport` |
 | `with_context_calls` | `WithContext(ctx)` repeated at each call site → a scoped helper carrying the `ctx` |
 | `slog_set_default_calls` | More than one process-wide logger → one `SetDefault`, so the bridge survives the baggage handler |
-| `metrics_handler_sites` | More than one `/metrics` registration → one handler, no double registration |
+| `metrics_handler_sites` | More than one `/metrics` registration → one handler, no double registration. A count of 0 is normal and needs no work: OTel metrics push, they do not need a handler |
 
 The counters are hints, not verdicts: a count of 2 may be deliberate. Form the
 candidate and let the user decide; do not present a counter as a defect.
@@ -665,10 +675,12 @@ The file states:
 - the third-party library table: version, recipe yes/no, decision
 - every file that changes, every config key added or flipped
 - the log migration: logger, call-site count, baggage members
-- the metrics decision per existing instrument (`references/migration.md`)
+- the metrics decision per existing instrument (`references/migration.md`), and the
+  one plus: metrics push through the exporter, so no `/metrics` route is added; an
+  existing `/metrics` keeps serving exactly what it serves today unless the user chose
+  otherwise
 - ctx-propagation changes: functions gaining a `ctx`, `context.Background()` removed
-- what the operator supplies (endpoint, headers, `/metrics` exposure), and what is out
-  of scope
+- what the operator supplies (endpoint, headers) and what is out of scope
 
 ### Risks
 
@@ -876,7 +888,8 @@ exists and the user approved it, otherwise exactly what the
 user chose in Phase 2, reported as team-chosen — or stays uninstrumented.
 
 **The service's own metrics** follow the Phase 2 decision; the four options and the
-rename checklist are in `references/migration.md`. When metrics are disabled, change
+rename checklist are in `references/migration.md`. OTel metrics cost nothing here: they
+are exported by the provider and never need a handler. When metrics are disabled, change
 nothing — existing Prometheus instruments, registration and `/metrics` stay as they are.
 
 Gate: no `context.Background()` / `context.TODO()` left in non-`main` packages except
@@ -930,12 +943,14 @@ for the enabled signals with the Phase 2 exporter:
 - put it in the service's config file (or its existing `*.prod.*` variant), keep the
   stdout block as a commented local-development variant, and show it in the hand-off
 - say out loud that the exporters are plaintext even with `https://`
-- metrics register a Prometheus reader **whenever `metric.enable` is true** — the
-  reader has no `enable` of its own and no `exporter` value turns it off, so
-  `enable: false` is the only way to have no `/metrics` at all. With metrics on,
-  serve `/metrics` with `promhttp.Handler()`, or tell the operator it is unused
+- metrics push through the configured exporter like every other signal; nothing is
+  added to the HTTP surface. A Prometheus reader is registered whenever
+  `metric.enable` is true — it has no switch of its own, and it is harmless while
+  nothing serves it. Only a service that already serves `/metrics` exposes it, and
+  only after the Phase 2 question; there, say which handler now owns the route
 
-Gate: telemetry arrives at the collector, and `/metrics` answers if exposed.
+Gate: telemetry arrives at the collector, and an existing `/metrics` answers exactly
+as it did before this change.
 
 Name the check you used and what it showed in one line — "collector query UI: 3 traces
 for the smoke request", or "re-ran `verify_trace.py` on a throwaway stdout config:

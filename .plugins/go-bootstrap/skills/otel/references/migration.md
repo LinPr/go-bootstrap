@@ -134,9 +134,15 @@ baggage — fix the producer side, not the handler.
 
 ## Replacing the service's own metrics
 
+OTel metrics are **pushed**: the provider hands them to the configured exporter, and
+no HTTP route is involved. A service that had no metrics before needs no `/metrics`
+handler after — do not add one, and do not ask the user about exposing one.
+
 The Prometheus client (`prometheus/client_golang`) and OTel meters can coexist in
-one process, and usually should during a migration. How much to move depends on
-what the service already has, so ask in Phase 2 and record the answer.
+one process, and usually should during a migration. A service that already has
+Prometheus instruments keeps its own scrape endpoint, and that is the only case that
+needs a decision: ask in Phase 2 which of the four options on the table below applies,
+and record the answer.
 
 **If `Metric.Enable` is false, change nothing.** The service keeps its existing
 Prometheus instruments, its existing registration, and its existing `/metrics`
@@ -144,7 +150,12 @@ handler exactly as they are. Do not rename anything, do not re-register anything
 and do not add an OTel meter "for later". A disabled signal means the metrics work
 is out of scope, and the report says so.
 
-**If `Metric.Enable` is true**, decide per metric:
+**If `Metric.Enable` is true and the service has no Prometheus instruments**, install
+the meters and exporter and stop there: nothing else on the service changes, and the
+report says metrics are pushed to the collector.
+
+**If `Metric.Enable` is true and the service already has Prometheus instruments**,
+decide per metric:
 
 | Existing instrument | Option | Effect |
 | --- | --- | --- |
@@ -175,9 +186,10 @@ measurement being correct, not a defect to fix.
 Two practical notes when adding OTel instruments:
 
 - the Prometheus reader is registered by `NewOtelProviders` only when
-  `Metric.Enable` is true — `Enable: false` returns before any reader is built, so
-  nothing is registered and no `/metrics` exists. On a service that already runs
-  `client_golang`, leaving metrics off is therefore a clean way to avoid the
+  `Metric.Enable` is true — `Enable: false` returns before any reader is built.
+  With metrics on the reader exists even if nothing serves it; that is the normal
+  state for a pushed deployment and costs only the registry it fills. On a service
+  that already runs `client_golang`, leaving metrics off is a clean way to avoid the
   two-registry problem; with metrics on, only one of them should own `/metrics` —
   decide which and say so.
 - a metric created through `otel.Meter` appears in both the Prometheus endpoint and

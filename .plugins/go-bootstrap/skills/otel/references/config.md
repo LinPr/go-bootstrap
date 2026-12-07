@@ -140,8 +140,12 @@ Rotation is done by lumberjack. `Pretty` does not indent file output.
 A Prometheus reader is registered in addition to the configured exporter **whenever
 `Enable` is true**. It has no switch of its own: `Enable: false` is the only way to
 avoid registering it, and no `Exporter` value removes it. It is built with
-`otlptranslator.NoTranslation` so metric names are exported verbatim. The service
-is responsible for serving `/metrics`.
+`otlptranslator.NoTranslation` so metric names are exported verbatim.
+
+That reader is **not** a requirement to serve `/metrics`. Metrics are delivered by
+the configured exporter, so a service with no scrape endpoint simply never reads the
+registry, and registering it changes nothing visible. Only a service that already
+serves Prometheus metrics has a handler to point at it.
 
 Instrument names stay verbatim (`go.memory.used`) inside the registry; they are only
 escaped to underscores at scrape time unless the client negotiates UTF-8, which
