@@ -132,66 +132,41 @@ Gate: the `verify_trace.py --require-log` step above, plus one record showing a
 configured member. If members were set but none appears, the header never reached
 baggage — fix the producer side, not the handler.
 
-## Replacing the service's own metrics
+## The service's own metrics
 
-OTel metrics are **pushed**: the provider hands them to the configured exporter, and
-no HTTP route is involved. A service that had no metrics before needs no `/metrics`
-handler after — do not add one, and do not ask the user about exposing one.
+Two cases, decided once in Phase 2. OTel metrics are **pushed** in both: the provider
+hands them to the configured exporter, and no HTTP route is involved.
 
-The Prometheus client (`prometheus/client_golang`) and OTel meters can coexist in
-one process, and usually should during a migration. A service that already has
-Prometheus instruments keeps its own scrape endpoint, and that is the only case that
-needs a decision: ask in Phase 2 which of the four options on the table below applies,
-and record the answer.
+**The service has no Prometheus instruments.** This is the default path and there is
+nothing to ask. Install the meters and the exporter, keep `metric.enable: true`, and do
+not add a `/metrics` handler — the values leave through OTLP like every other signal.
 
-**If `Metric.Enable` is false, change nothing.** The service keeps its existing
-Prometheus instruments, its existing registration, and its existing `/metrics`
-handler exactly as they are. Do not rename anything, do not re-register anything,
-and do not add an OTel meter "for later". A disabled signal means the metrics work
-is out of scope, and the report says so.
+**The service already has Prometheus instruments.** Ask one question: migrate them to
+OTel under their existing names?
 
-**If `Metric.Enable` is true and the service has no Prometheus instruments**, install
-the meters and exporter and stop there: nothing else on the service changes, and the
-report says metrics are pushed to the collector.
+| Answer | What happens |
+| --- | --- |
+| **迁移** | each instrument becomes the matching `otel.Meter` call under the same name; `metric.enable: true`; values push to the collector. The existing `/metrics` handler is not part of the migration — if the service keeps serving it, say what it serves afterwards (moved instruments no longer appear in the `client_golang` registry) |
+| **维持现状** (recommended when dashboards and alerts are live) | the Prometheus instruments, their registration and their `/metrics` handler stay exactly as they are, and `metric.enable: false` so `NewOtelProviders` builds no second reader and the exporter ships no duplicate series |
 
-**If `Metric.Enable` is true and the service already has Prometheus instruments**,
-decide per metric:
+`metric.enable: false` in the second row is a deliberate choice, not a declined signal:
+the metrics still arrive, through the route that was already scraped. Say so in the plan
+and the report, or the next reader will take it for an untouched default.
 
-| Existing instrument | Option | Effect |
-| --- | --- | --- |
-| already fine where it is | leave as Prometheus | name and dashboard unchanged; OTel adds its own signals |
-| should also go to OTLP | create the same metric through `otel.Meter` | one definition, two exporters, only if the names line up |
-| should move to OTel | replace the instrument, keep the name | dashboard keeps working while the pipeline changes |
-| should move and be conformant | replace the instrument **and** rename | needs the user's approval, see below |
-
-**Renaming is a dashboard change, and that is the user's decision.** OTel names are
-dotted and namespaced (`http.server.request.duration`, `orders.created.total`);
-Prometheus names are underscored (`http_server_request_duration_seconds`), and the
-exporter already handles the conversion without a rename. A rename therefore buys
-conformance and costs every dashboard, alert and recording rule that references
-the old name. Never rename silently:
-
-1. list the metrics that would be renamed, with old and new names
-2. say which dashboards, alerts or SLOs reference them, if the repo or the user
-   can tell you
-3. get explicit approval, then keep the old instrument registered for one release
-   if the team wants a transition period
-4. record the decision in the conformance report
-
-If the user declines the rename, that is a legitimate outcome: keep the Prometheus
-names, and note in the report that the metric findings are expected and
-intentional. The weaver check will report them as custom metrics — that is the
-measurement being correct, not a defect to fix.
+Do not rename anything in either case. OTel names are dotted and namespaced
+(`http.server.request.duration`); Prometheus names are underscored
+(`http_server_request_duration_seconds`), and the exporter already converts between
+them. Keeping the old names means the weaver check reports those metrics as custom
+metrics — that is the measurement being correct, not a defect. A rename is a dashboard,
+alert and recording-rule change on its own schedule; raise it separately, with the old
+and new names listed, and never inside this integration.
 
 Two practical notes when adding OTel instruments:
 
 - the Prometheus reader is registered by `NewOtelProviders` only when
   `Metric.Enable` is true — `Enable: false` returns before any reader is built.
   With metrics on the reader exists even if nothing serves it; that is the normal
-  state for a pushed deployment and costs only the registry it fills. On a service
-  that already runs `client_golang`, leaving metrics off is a clean way to avoid the
-  two-registry problem; with metrics on, only one of them should own `/metrics` —
-  decide which and say so.
-- a metric created through `otel.Meter` appears in both the Prometheus endpoint and
-  the OTLP exporter, so a half-migrated service can ship both names for one value
-  during the transition.
+  state for a pushed deployment and costs only the registry it fills.
+- a metric created through `otel.Meter` appears both in that reader and through the
+  OTLP exporter, so a service that keeps its `/metrics` can scrape a migrated
+  instrument from the OTel registry if it points the handler there.

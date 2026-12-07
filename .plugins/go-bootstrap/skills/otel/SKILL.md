@@ -555,13 +555,19 @@ recommendation goes in that option's description.
   a thin `otel.Tracer` wrapper — and suggest no third-party package. Whatever the
   user names, confirm its API with `go doc` before using it.
 - **Existing Prometheus metrics** (only when `native_prometheus>0` or the service
-  already registers a `/metrics` handler) — how the existing instruments and the OTel
-  metrics should coexist. One question, four options: keep the Prometheus instruments
-  as they are (OTel metrics go to the collector only), mirror them into OTel as well,
-  move them to OTel keeping their existing names, or move and rename them to the
-  conventions. A rename breaks dashboards and alerts, so it needs an explicit yes;
-  "keep as they are" is the recommendation. Never add or ask about a `/metrics` route
-  for a service that has none — that is the service's scrape setup, not this change.
+  already registers a `/metrics` handler) — one yes/no: migrate the existing
+  instruments to OTel under their current names?
+  - **yes** — replace each instrument with the matching `otel.Meter` call, keep the
+    name, keep `metric.enable: true`. The values then push to the collector like every
+    other metric.
+  - **no (recommended when dashboards and alerts are live)** — leave the Prometheus
+    instruments, their registration and their `/metrics` handler exactly as they are,
+    and set `metric.enable: false`, so `NewOtelProviders` builds no second reader and
+    the exporter ships no duplicate series.
+
+  A service with no Prometheus instruments is not asked: it gets the push setup by
+  default. Never add or ask about a `/metrics` route for a service that has none, and
+  never fold a rename into this question — see `references/migration.md`.
 - **Production exporter** per signal — `http` or `grpc`, and the collector address. If
   unknown, plan `http` with a placeholder that must be filled before deploy.
 
@@ -675,10 +681,9 @@ The file states:
 - the third-party library table: version, recipe yes/no, decision
 - every file that changes, every config key added or flipped
 - the log migration: logger, call-site count, baggage members
-- the metrics decision per existing instrument (`references/migration.md`), and the
-  one plus: metrics push through the exporter, so no `/metrics` route is added; an
-  existing `/metrics` keeps serving exactly what it serves today unless the user chose
-  otherwise
+- the metrics decision (`references/migration.md`): push by default; for a service
+  that already has Prometheus metrics, the answer to the one migration question and
+  the `metric.enable` it implies. No `/metrics` route is added either way
 - ctx-propagation changes: functions gaining a `ctx`, `context.Background()` removed
 - what the operator supplies (endpoint, headers) and what is out of scope
 
@@ -887,10 +892,11 @@ The modules are independent; do not invent glue between them. A client with no r
 exists and the user approved it, otherwise exactly what the
 user chose in Phase 2, reported as team-chosen — or stays uninstrumented.
 
-**The service's own metrics** follow the Phase 2 decision; the four options and the
-rename checklist are in `references/migration.md`. OTel metrics cost nothing here: they
-are exported by the provider and never need a handler. When metrics are disabled, change
-nothing — existing Prometheus instruments, registration and `/metrics` stay as they are.
+**The service's own metrics** follow the Phase 2 decision; the two cases and the exact
+`metric.enable` each one implies are in `references/migration.md`. OTel metrics cost
+nothing here: they are exported by the provider and never need a handler. A service
+that keeps its Prometheus metrics keeps its `/metrics` handler too — with
+`metric.enable: false` and nothing else changed.
 
 Gate: no `context.Background()` / `context.TODO()` left in non-`main` packages except
 shutdown paths, **and one `Extract` per inbound path** — both greps are in
